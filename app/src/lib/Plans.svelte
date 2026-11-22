@@ -1,8 +1,9 @@
 <script lang="ts">
+  import { onDestroy, untrack } from 'svelte'
   import { api, type Plans } from './api'
   import { isSalary, weekRows, weekStart } from './budget'
   import { spendCategories, weeklyCategories, birr, category, dayLabel, toSantim } from './money'
-  import { data, reload, toast } from './store.svelte'
+  import { data } from './store.svelte'
 
   /** A salary lasts about this many weeks. */
   const WEEKS = 30 / 7
@@ -16,8 +17,16 @@
   let goalTarget = $state('')
   let goalSaved = $state('')
 
+  // Filled in once: what you type is saved as it is, without being
+  // reloaded and reformatted under your fingers.
+  let ready = $state(false)
   $effect(() => {
-    const p = data.plans
+    if (!data.loaded || ready) return
+    untrack(() => fill(data.plans))
+    ready = true
+  })
+
+  function fill(p: Plans) {
     salary = p.salary ? birr(p.salary, true) : ''
     percent = p.save_percent
     bills = p.bills.map((b) => ({ ...b, amount: b.amount ? birr(b.amount, true) : '' }))
@@ -25,7 +34,8 @@
     goalName = p.goal?.name ?? ''
     goalTarget = p.goal ? birr(p.goal.target, true) : ''
     goalSaved = p.goal ? birr(p.goal.saved, true) : ''
-  })
+    lastSaved = JSON.stringify(build())
+  }
 
   const amount = (text: string | undefined) => toSantim(text ?? '') ?? 0
   const salaryAmt = $derived(amount(salary))
@@ -40,9 +50,9 @@
   )
   const thisWeek = $derived(new Map(weekRows(data.txns, { ...data.plans, weekly: Object.fromEntries(weeklyCategories().map((c) => [c.id, 1])) }, weekStart(Date.now())).map((r) => [r.id, r.spent])))
 
-  async function save() {
+  function build(): Plans {
     const target = toSantim(goalTarget)
-    const plans: Plans = {
+    return {
       ...$state.snapshot(data.plans),
       salary: salaryAmt,
       save_percent: percent,
@@ -52,23 +62,51 @@
       weekly: Object.fromEntries(Object.entries(weekly).map(([k, v]) => [k, amount(v)] as const).filter(([, v]) => v > 0)),
       goal: goalName.trim() && target ? { name: goalName.trim(), target, saved: toSantim(goalSaved) ?? 0 } : null,
     }
-    await api.savePlans(plans)
-    await reload()
-    toast('Plans saved')
   }
+
+  // Saved as you go: a moment after you stop typing, when a field loses
+  // focus, and when you leave the tab.
+  let lastSaved = ''
+  let status = $state<'' | 'saving' | 'saved'>('')
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  async function save() {
+    clearTimeout(timer)
+    if (!ready) return
+    const plans = build()
+    const json = JSON.stringify(plans)
+    if (json === lastSaved) return
+    lastSaved = json
+    status = 'saving'
+    await api.savePlans(plans)
+    data.plans = plans
+    status = 'saved'
+  }
+
+  function soon() {
+    clearTimeout(timer)
+    timer = setTimeout(save, 800)
+  }
+
+  onDestroy(() => void save())
 
   function addBill() {
     bills.push({ id: crypto.randomUUID(), name: '', category: 'other', amount: '' })
+  }
+
+  function removeBill(i: number) {
+    bills.splice(i, 1)
+    save()
   }
 </script>
 
 <div class="row top">
   <h2>Plans</h2>
   <span class="spacer"></span>
-  <button class="primary" onclick={save}>Save plans</button>
+  <span class="small muted" aria-live="polite">{status === 'saving' ? 'Saving…' : status === 'saved' ? 'Saved ✓' : 'Changes save by themselves'}</span>
 </div>
 
-<div class="cols">
+<div class="cols" oninput={soon} onchange={save}>
   <div class="stack">
     <section class="card stack">
       <h3>Salary</h3>
@@ -98,7 +136,7 @@
           <select bind:value={b.category} aria-label="{b.name} category">
             {#each spendCategories() as c (c.id)}<option value={c.id}>{c.emoji} {c.label}</option>{/each}
           </select>
-          <button class="ghost" onclick={() => bills.splice(i, 1)} aria-label="Remove {b.name}">✕</button>
+          <button class="ghost" onclick={() => removeBill(i)} aria-label="Remove {b.name}">✕</button>
         </div>
       {/each}
       <div><button onclick={addBill}>Add bill</button></div>

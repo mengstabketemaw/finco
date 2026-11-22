@@ -147,8 +147,8 @@ fn suggest(repay_id: String) -> CmdResult<Vec<finco_core::settle::Suggestion>> {
 }
 
 #[tauri::command]
-fn set_note(id: String, note: String) -> CmdResult<()> {
-    write(|s| s.set_note(&id, &note))
+fn set_note(id: String, note: String, remember: Option<bool>) -> CmdResult<()> {
+    write(|s| s.set_note(&id, &note, remember.unwrap_or(false)))
 }
 
 #[tauri::command]

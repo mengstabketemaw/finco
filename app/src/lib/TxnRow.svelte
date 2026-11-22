@@ -9,14 +9,16 @@
   const untagged = $derived(needsTag(t))
   /** Money that comes back or goes out for someone else: shown, not counted. */
   const parked = $derived(t.settles.length > 0 || t.category === 'lent' || t.category === 'borrowed')
+  /** Your note says more than the name: it leads, and the name moves down. */
+  const noted = $derived(t.note?.trim() || null)
   const share = $derived((t.flow === 'spend' || t.flow === 'income') && !parked && t.counted < t.amount)
 </script>
 
 <button class="row-btn" onclick={() => (ui.open = t.id)}>
   <span class="badge" class:untagged aria-hidden="true">{emojiFor(t)}</span>
   <span class="text">
-    <span class="title">{title(t)}</span>
-    <span class="sub muted">{subtitle(t, data.settings.own_numbers)}</span>
+    <span class="title">{noted ?? title(t)}</span>
+    <span class="sub muted">{noted ? `${title(t)} · ` : ''}{subtitle(t, data.settings.own_numbers)}</span>
   </span>
   <span class="amount" class:in={t.flow === 'income' && !parked} class:quiet={t.flow === 'internal' || t.flow === 'loan' || parked}>
     {#if share}

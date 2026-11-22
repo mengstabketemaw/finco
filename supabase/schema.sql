@@ -55,11 +55,14 @@ create table if not exists public.recipient_rules (
   user_id     uuid    not null default auth.uid() references auth.users on delete cascade,
   key         text    not null,
   category    text    not null,
+  note        text,
   updated_at  bigint  not null,
   deleted     integer not null default 0,
   synced_at   timestamptz not null default clock_timestamp(),
   primary key (user_id, key)
 );
+-- Added later: run on an existing database.
+alter table public.recipient_rules add column if not exists note text;
 
 create table if not exists public.settings (
   user_id     uuid    not null default auth.uid() references auth.users on delete cascade,

@@ -9,6 +9,9 @@
 
   const cat = $derived(category(id))
   let sort = $state<'date' | 'amount'>('date')
+  /** Sub-tag (note) the list is narrowed to: null all, '' the ones with no note. */
+  let tag = $state<string | null>(null)
+  const tagKey = (t: Txn) => t.note?.trim().toLowerCase() ?? ''
 
   /** Each payment with the amount that counts under this category. */
   const rows = $derived.by(() => {
@@ -28,11 +31,27 @@
   })
   const total = $derived(rows.reduce((s, r) => s + r.amount, 0))
 
+  /** Notes as sub-tags: what each adds up to here. */
+  const tags = $derived.by(() => {
+    const m = new Map<string, { key: string; label: string; amount: number; count: number }>()
+    for (const r of rows) {
+      const key = tagKey(r.t)
+      const e = m.get(key) ?? { key, label: key ? r.t.note!.trim() : 'No note', amount: 0, count: 0 }
+      e.amount += r.amount
+      e.count++
+      m.set(key, e)
+    }
+    // Biggest first, "No note" last.
+    return [...m.values()].sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || b.amount - a.amount)
+  })
+  const tagMax = $derived(Math.max(1, ...tags.map((x) => x.amount)))
+  const shown = $derived(tag === null ? rows : rows.filter((r) => tagKey(r.t) === tag))
+
   /** By date: grouped under day headings. By amount: one list. */
   const groups = $derived.by(() => {
-    if (sort === 'amount') return [{ d: '', rows }]
+    if (sort === 'amount') return [{ d: '', rows: shown }]
     const m = new Map<string, typeof rows>()
-    for (const r of rows) {
+    for (const r of shown) {
       const d = day(r.t)
       if (!m.has(d)) m.set(d, [])
       m.get(d)!.push(r)
@@ -85,6 +104,18 @@
         Most to {#each top as [name, a], i}{i ? ', ' : ''}<strong>{name}</strong> {birr(a, true)}{/each}
       </p>
     {/if}
+    {#if id !== 'fees' && tags.some((x) => x.key)}
+      <div class="tags" role="group" aria-label="By sub-tag">
+        {#each tags.slice(0, 8) as x (x.key)}
+          <button class="tag" class:active={tag === x.key} aria-pressed={tag === x.key} onclick={() => (tag = tag === x.key ? null : x.key)}>
+            <span class="tag-label">{x.label} <span class="muted">×{x.count}</span></span>
+            <span class="tag-amt">{birr(x.amount, true)}</span>
+            <span class="tag-track"><span class="tag-fill" style:width="{(x.amount / tagMax) * 100}%"></span></span>
+          </button>
+        {/each}
+      </div>
+      {#if tag !== null}<p class="small muted">Showing “{tags.find((x) => x.key === tag)?.label}” only. Tap it again for all.</p>{/if}
+    {/if}
     <div class="toggle" role="group" aria-label="Sort">
       <button class:active={sort === 'date'} onclick={() => (sort = 'date')}>Newest</button>
       <button class:active={sort === 'amount'} onclick={() => (sort = 'amount')}>Biggest</button>
@@ -113,6 +144,49 @@
 </div>
 
 <style>
+  .tags {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    margin: 0.4rem 0;
+    max-height: 11rem;
+    overflow-y: auto;
+  }
+  .tag {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 0.1rem 0.5rem;
+    text-align: left;
+    border: none;
+    background: transparent;
+    padding: 0.2rem 0.3rem;
+    border-radius: 6px;
+    font-size: 0.85rem;
+  }
+  .tag.active {
+    background: var(--accent-bg);
+  }
+  .tag-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tag-amt {
+    font-variant-numeric: tabular-nums;
+  }
+  .tag-track {
+    grid-column: 1 / -1;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--surface-2);
+    overflow: hidden;
+  }
+  .tag-fill {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
   /* Under the transaction sheet, which opens on top when a row is tapped. */
   .backdrop {
     position: fixed;

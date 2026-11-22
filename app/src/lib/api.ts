@@ -117,7 +117,11 @@ export interface Api {
    * other transactions were tagged along.
    */
   categorize(id: string, category: string | null, remember: boolean): Promise<number>
-  setNote(id: string, note: string): Promise<void>
+  /**
+   * Set a transaction's note. With `remember`, payments to the same
+   * recipient that have no note get it, along with this one's category.
+   */
+  setNote(id: string, note: string, remember?: boolean): Promise<void>
   /** Record that `repayId` pays back `settles` (empty: nothing). */
   link(repayId: string, settles: string[]): Promise<void>
   /** What a transaction might pay back, best first. */
@@ -156,7 +160,7 @@ export const inApp = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in w
 const tauri: Api = {
   transactions: () => invoke('transactions'),
   categorize: (id, category, remember) => invoke('categorize', { id, category, remember }),
-  setNote: (id, note) => invoke('set_note', { id, note }),
+  setNote: (id, note, remember = false) => invoke('set_note', { id, note, remember }),
   link: (repayId, settles) => invoke('link', { repayId, settles }),
   suggest: (repayId) => invoke('suggest', { repayId }),
   setRepaidBy: (paymentId, repayIds) => invoke('set_repaid_by', { paymentId, repayIds }),

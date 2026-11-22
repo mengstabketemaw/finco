@@ -4,7 +4,7 @@ import { api, type Plans, type Settings, type Txn } from './api'
 import { ONE_OFF } from './money'
 import { cats, newId, setCategories } from './categories.svelte'
 
-export type Tab = 'home' | 'review' | 'activity' | 'plans' | 'settings'
+export type Tab = 'home' | 'review' | 'activity' | 'insights' | 'plans' | 'settings'
 
 export const ui = $state({
   tab: 'home' as Tab,
@@ -80,7 +80,7 @@ export async function tagMany(ids: string[], category: string | null, note: stri
   const learn = remember && category !== null && !ONE_OFF.has(category)
   for (const [i, id] of ids.entries()) {
     if (category !== null) await api.categorize(id, category, learn && i === 0)
-    if (note !== null) await api.setNote(id, note)
+    if (note !== null) await api.setNote(id, note, learn && i === 0)
   }
   await reload()
   toast(ids.length === 1 ? 'Saved' : `Saved ${ids.length} payments`)

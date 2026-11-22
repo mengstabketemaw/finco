@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS txn_meta (
 CREATE TABLE IF NOT EXISTS recipient_rules (
     key         TEXT PRIMARY KEY,      -- see recipient_key()
     category    TEXT NOT NULL,
+    note        TEXT,                  -- given to their payments that have none
     updated_at  INTEGER NOT NULL,
     deleted     INTEGER NOT NULL DEFAULT 0
 );
@@ -193,14 +194,14 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA).context("creating schema")?;
         // Added after the first release.
-        for col in ["settles", "splits"] {
+        for (table, col) in [("txn_meta", "settles"), ("txn_meta", "splits"), ("recipient_rules", "note")] {
             let has: bool = conn.query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('txn_meta') WHERE name = ?1",
-                [col],
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                [table, col],
                 |r| r.get::<_, i64>(0),
             )? > 0;
             if !has {
-                conn.execute_batch(&format!("ALTER TABLE txn_meta ADD COLUMN {col} TEXT"))?;
+                conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} TEXT"))?;
             }
         }
         conn.execute_batch(&crate::sync::schema_sql()).context("creating sync tables")?;
@@ -350,16 +351,22 @@ impl Store {
                 meta.insert(id, (cat, note, settles, splits));
             }
         }
-        let rules: HashMap<String, String> = {
-            let mut st = self.conn.prepare("SELECT key, category FROM recipient_rules WHERE deleted = 0")?;
-            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let rules: HashMap<String, (String, Option<String>)> = {
+            let mut st = self.conn.prepare("SELECT key, category, note FROM recipient_rules WHERE deleted = 0")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?;
             v
         };
 
         let mut out = Vec::with_capacity(txns.len());
         for mut t in txns.drain(..) {
             let (manual, note, settles, splits) = meta.remove(&t.id).unwrap_or_default();
-            let learned = (t.flow == Flow::Spend).then(|| recipient_key(&t)).flatten().and_then(|k| rules.get(&k).cloned());
+            let rule = (t.flow == Flow::Spend).then(|| recipient_key(&t)).flatten().and_then(|k| rules.get(&k));
+            // The rule's note goes with its category: not onto a payment
+            // tagged as something else by hand.
+            let note = note.or_else(|| {
+                rule.filter(|(cat, _)| manual.as_ref().is_none_or(|m| m == cat)).and_then(|(_, n)| n.clone())
+            });
+            let learned = rule.map(|(cat, _)| cat.clone());
             let by_amount = (t.flow == Flow::Spend && t.kind == Kind::TransferOut)
                 .then(|| core.amount_rules.get(&t.amount).cloned())
                 .flatten();
@@ -377,7 +384,9 @@ impl Store {
         let before = self.transactions()?;
         let untagged: HashSet<&str> =
             before.iter().filter(|t| t.txn.category.is_none() && t.txn.id != id).map(|t| t.txn.id.as_str()).collect();
-        let key = before.iter().find(|t| t.txn.id == id).and_then(|t| recipient_key(&t.txn));
+        let this = before.iter().find(|t| t.txn.id == id);
+        let key = this.and_then(|t| recipient_key(&t.txn));
+        let note = this.and_then(|t| t.note.clone());
         let now = stamp();
         self.with_tx(|s| {
             s.conn.execute(
@@ -386,11 +395,7 @@ impl Store {
                 params![id, category, now],
             )?;
             if let (true, Some(key), Some(cat)) = (remember, &key, category) {
-                s.conn.execute(
-                    "INSERT INTO recipient_rules (key, category, updated_at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(key) DO UPDATE SET category = excluded.category, updated_at = excluded.updated_at, deleted = 0",
-                    params![key, cat, now],
-                )?;
+                s.remember(key, cat, note.as_deref())?;
             }
             Ok(())
         })?;
@@ -452,12 +457,39 @@ impl Store {
         Ok(settle::suggest(&all, r))
     }
 
-    pub fn set_note(&self, id: &str, note: &str) -> Result<()> {
+    /// Set a transaction's note. With `remember`, its recipient's other
+    /// payments without a note of their own get it too, along with its
+    /// category (a payment with no category or recipient remembers nothing).
+    pub fn set_note(&self, id: &str, note: &str, remember: bool) -> Result<()> {
         let note = Some(note.trim()).filter(|n| !n.is_empty());
+        let rule = if remember {
+            self.transactions()?
+                .into_iter()
+                .find(|t| t.txn.id == id && t.txn.flow == Flow::Spend)
+                .and_then(|t| Some((recipient_key(&t.txn)?, t.txn.category?)))
+        } else {
+            None
+        };
+        self.with_tx(|s| {
+            s.conn.execute(
+                "INSERT INTO txn_meta (id, note, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at, deleted = 0",
+                params![id, note, stamp()],
+            )?;
+            if let Some((key, cat)) = &rule {
+                s.remember(key, cat, note)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// "Payments to `key` are `category`, noted `note`."
+    fn remember(&self, key: &str, category: &str, note: Option<&str>) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO txn_meta (id, note, updated_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at, deleted = 0",
-            params![id, note, stamp()],
+            "INSERT INTO recipient_rules (key, category, note, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(key) DO UPDATE SET category = excluded.category, note = excluded.note,
+                 updated_at = excluded.updated_at, deleted = 0",
+            params![key, category, note, stamp()],
         )?;
         Ok(())
     }
@@ -573,6 +605,27 @@ mod tests {
         assert!(s.transactions().unwrap().iter().all(|t| t.txn.category.as_deref() == Some("family")));
         // The next one is tagged on arrival, so nothing to ask.
         assert!(s.ingest(&p, "127", &transfer("Kebede Alemu", "300.00", 9), T0 + 9).unwrap().ask.is_none());
+    }
+
+    #[test]
+    fn a_remembered_note_goes_with_the_category() {
+        let (s, p) = store();
+        for m in 1..=3 {
+            s.ingest(&p, "127", &transfer("Kebede Alemu", "300.00", m), T0 + m as i64).unwrap();
+        }
+        let ids: Vec<String> = s.transactions().unwrap().iter().map(|t| t.txn.id.clone()).collect();
+        s.categorize(&ids[0], Some("groceries"), true).unwrap();
+        s.set_note(&ids[0], "vegetables", true).unwrap();
+        // One with its own note, one tagged as something else by hand.
+        s.set_note(&ids[1], "eggs", false).unwrap();
+        s.categorize(&ids[2], Some("family"), false).unwrap();
+        let next = s.ingest(&p, "127", &transfer("Kebede Alemu", "300.00", 9), T0 + 9).unwrap();
+        assert!(next.ask.is_none());
+        let notes: Vec<_> = s.transactions().unwrap().iter().map(|t| t.note.clone()).collect();
+        assert_eq!(notes, [Some("vegetables".into()), Some("eggs".into()), None, Some("vegetables".into())]);
+        // Without "remember" the note stays on that one payment.
+        s.set_note(&ids[0], "fruit", false).unwrap();
+        assert_eq!(s.transactions().unwrap()[3].note.as_deref(), Some("vegetables"));
     }
 
     #[test]
@@ -775,8 +828,10 @@ mod tests {
     fn old_database_gets_the_settles_column() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE txn_meta (id TEXT PRIMARY KEY, category TEXT, note TEXT, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)").unwrap();
+        conn.execute_batch("CREATE TABLE recipient_rules (key TEXT PRIMARY KEY, category TEXT NOT NULL, updated_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0)").unwrap();
         let s = Store::init(conn).unwrap();
         s.link("x", &["y".to_string()]).unwrap();
+        s.remember("k", "food", Some("lunch")).unwrap();
     }
 
     #[test]
@@ -801,7 +856,7 @@ mod tests {
         let (s, p) = store();
         s.ingest(&p, "127", &transfer("Kebede Alemu", "300.00", 4), T0).unwrap();
         let id = s.transactions().unwrap()[0].txn.id.clone();
-        s.set_note(&id, " lunch ").unwrap();
+        s.set_note(&id, " lunch ", false).unwrap();
         assert_eq!(s.transactions().unwrap()[0].note.as_deref(), Some("lunch"));
     }
 }

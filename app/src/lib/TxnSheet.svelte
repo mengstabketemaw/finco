@@ -3,6 +3,7 @@
   import Settle from './Settle.svelte'
   import SplitEditor from './SplitEditor.svelte'
   import CreditPicker from './CreditPicker.svelte'
+  import NoteInput from './NoteInput.svelte'
   import { api } from './api'
   import { SOURCES, birr, incomeCategories, spendCategories, dayLabel, day, recipientKey, time, title } from './money'
   import { categorize, data, reload, ui } from './store.svelte'
@@ -28,9 +29,12 @@
     ui.open = null
   }
 
+  /** "Use this for every payment to …" covers the note too. */
+  const remembers = $derived(!!t && remember && t.flow === 'spend' && recipientKey(t) !== null && t.category !== null)
+
   async function saveNote() {
-    if (t && note !== (t.note ?? '')) {
-      await api.setNote(t.id, note)
+    if (t && note.trim() !== (t.note ?? '')) {
+      await api.setNote(t.id, note, remembers)
       await reload()
     }
   }
@@ -74,7 +78,7 @@
         actions={t.flow === 'spend' ? [{ id: 'money_back', label: '↩ Money back…', run: () => (picking = true) }] : []}
       />
       {#if t.flow === 'spend' && recipientKey(t)}
-        <label class="row small remember"><input type="checkbox" bind:checked={remember} /> Use this for every payment to {title(t)}</label>
+        <label class="row small remember"><input type="checkbox" bind:checked={remember} /> Use this category and note for every payment to {title(t)}</label>
       {/if}
     {/if}
 
@@ -82,10 +86,10 @@
       <SplitEditor {t} />
     {/if}
 
-    <label class="field">
-      <span class="small muted">Note</span>
-      <input bind:value={note} onblur={saveNote} placeholder="What was it for?" />
-    </label>
+    <div class="field">
+      <span class="small muted">Note <span class="hint">· a sub-tag: pick one you used before to count them together</span></span>
+      <NoteInput bind:value={note} category={t.category} onsave={saveNote} />
+    </div>
 
     <dl class="small">
       {#if t.fee}<dt>Fees</dt><dd>ETB {birr(t.fee)}</dd>{/if}
@@ -157,6 +161,9 @@
   }
   .remember {
     margin-top: 0.1rem;
+  }
+  .hint {
+    font-size: 0.72rem;
   }
   .field {
     display: flex;

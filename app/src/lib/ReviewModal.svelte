@@ -7,6 +7,7 @@
   import CreditPicker from './CreditPicker.svelte'
   import Settle from './Settle.svelte'
   import SplitEditor from './SplitEditor.svelte'
+  import NoteInput from './NoteInput.svelte'
   import type { Txn } from './api'
   import { birr, spendCategories, category as categoryOf, dayLabel, day, recipientKey, sameRecipient, subtitle, time, title } from './money'
   import { data, tagMany, ui } from './store.svelte'
@@ -135,15 +136,15 @@
     <h4>What was it?</h4>
     <CategorySelect categories={spendCategories()} value={chosen} onchange={(id) => (chosen = id)} {actions} />
 
-    <label class="field">
+    <div class="field">
       <span class="small muted">Note{picked.length > 1 || includeSimilar ? ' (added to all of them; empty leaves their notes)' : ''}</span>
-      <textarea rows="2" bind:value={note} placeholder="What was it for? Who with?"></textarea>
-    </label>
+      <NoteInput bind:value={note} category={chosen} multiline placeholder="What was it for? Who with?" />
+    </div>
 
     {#if oneRecipient && chosen && !['lent', 'unknown'].includes(chosen)}
       <label class="row small">
         <input type="checkbox" bind:checked={remember} />
-        Use {categoryOf(chosen).label} for future payments to {title(picked[0])}
+        Use {categoryOf(chosen).label}{note.trim() || picked[0].note ? ' and the note' : ''} for future payments to {title(picked[0])}
       </label>
     {/if}
 
@@ -281,15 +282,6 @@
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
-  }
-  textarea {
-    font: inherit;
-    color: inherit;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    border-radius: 6px;
-    padding: 0.4rem 0.55rem;
-    resize: vertical;
   }
   textarea:focus {
     outline: 2px solid var(--accent);

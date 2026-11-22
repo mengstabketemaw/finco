@@ -15,6 +15,8 @@ interface Saved {
   splits: Record<string, Split[]>
   /** Recipient key → category, learned from "remember". */
   learned: Record<string, string>
+  /** Recipient key → note that goes with the learned category. */
+  learnedNotes: Record<string, string>
   plans: Plans
   settings: Settings
 }
@@ -26,6 +28,7 @@ function load(): Saved {
     settles: {},
     splits: {},
     learned: {},
+    learnedNotes: {},
     plans: {
       salary: 6000000,
       save_percent: 20,
@@ -85,6 +88,14 @@ function categoryOf(t: Txn): string | null {
   return null
 }
 
+/** The remembered note for a payment's recipient, if its category is the remembered one. */
+function learnedNote(t: Txn): string | null {
+  const key = recipientKey(t)
+  if (t.flow !== 'spend' || !key || !saved.learnedNotes[key]) return null
+  const manual = saved.categories[t.id]
+  return manual == null || manual === saved.learned[key] ? saved.learnedNotes[key] : null
+}
+
 const cashBack = (t: Txn) => t.splits.filter((p) => p.category === 'cash_back').reduce((s, p) => s + p.amount, 0)
 
 /** The same rules as finco_core::settle, simplified. */
@@ -92,7 +103,8 @@ async function views(): Promise<Txn[]> {
   const all = (await raw()).map((t) => ({
     ...t,
     category: categoryOf(t),
-    note: saved.notes[t.id] ?? null,
+    // A note set here, else the one in the data, else the recipient's remembered one.
+    note: (t.id in saved.notes ? saved.notes[t.id] : t.note) || learnedNote(t),
     settles: saved.settles[t.id] ?? [],
     splits: saved.splits[t.id] ?? [],
     repaid: 0,
@@ -174,13 +186,27 @@ export const mock: Api = {
     const before = all.filter((o) => o.id !== id && categoryOf(o) === null)
     saved.categories[id] = category
     const key = recipientKey(t)
-    if (remember && key && category) saved.learned[key] = category
+    if (remember && key && category) {
+      saved.learned[key] = category
+      const note = saved.notes[id] || learnedNote(t)
+      if (note) saved.learnedNotes[key] = note
+      else delete saved.learnedNotes[key]
+    }
     save()
     return before.filter((o) => categoryOf(o) !== null).length
   },
 
-  async setNote(id, note) {
-    saved.notes[id] = note
+  async setNote(id, note, remember = false) {
+    saved.notes[id] = note.trim()
+    if (remember) {
+      const t = (await views()).find((t) => t.id === id)
+      const key = t && recipientKey(t)
+      if (t && key && t.flow === 'spend' && t.category) {
+        saved.learned[key] = t.category
+        if (note.trim()) saved.learnedNotes[key] = note.trim()
+        else delete saved.learnedNotes[key]
+      }
+    }
     save()
   },
 

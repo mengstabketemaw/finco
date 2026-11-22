@@ -28,7 +28,7 @@ pub const TABLES: &[TableSpec] = &[
     // Categories and notes set by hand, per transaction.
     TableSpec { name: "txn_meta", pk: "id", cols: &["id", "category", "note", "settles", "splits", "updated_at", "deleted"] },
     // "Always use this for <recipient>".
-    TableSpec { name: "recipient_rules", pk: "key", cols: &["key", "category", "updated_at", "deleted"] },
+    TableSpec { name: "recipient_rules", pk: "key", cols: &["key", "category", "note", "updated_at", "deleted"] },
     TableSpec { name: "settings", pk: "key", cols: &["key", "value", "updated_at", "deleted"] },
 ];
 
