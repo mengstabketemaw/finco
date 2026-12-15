@@ -2,7 +2,7 @@
   import PeriodBar from './PeriodBar.svelte'
   import TxnRow from './TxnRow.svelte'
   import type { Flow, Txn } from './api'
-  import { birr, day, dayLabel, needsTag, title, toSantim } from './money'
+  import { birr, day, dayLabel, needsTag, notesOf, title, toSantim } from './money'
   import { inPeriod, periods } from './budget'
   import { data, ui } from './store.svelte'
 
@@ -58,7 +58,7 @@
     }
     const q = query.trim().toLowerCase()
     if (!q) return true
-    return [title(t), t.counterparty, t.description, t.reference, t.target_number, t.note].some((s) => s?.toLowerCase().includes(q))
+    return [title(t), t.counterparty, t.description, t.reference, t.target_number, ...notesOf(t)].some((s) => s?.toLowerCase().includes(q))
   }
 
   function inRange(t: Txn): boolean {

@@ -137,6 +137,11 @@ fn set_repaid_by(payment_id: String, repay_ids: Vec<String>) -> CmdResult<()> {
 }
 
 #[tauri::command]
+fn set_not_own(id: String, not_own: bool) -> CmdResult<()> {
+    write(|s| s.set_not_own(&id, not_own))
+}
+
+#[tauri::command]
 fn set_splits(id: String, splits: Vec<finco_core::settle::Split>) -> CmdResult<()> {
     write(|s| s.set_splits(&id, &splits))
 }
@@ -265,6 +270,7 @@ pub fn run() {
             link,
             suggest,
             set_splits,
+            set_not_own,
             set_repaid_by,
             get_plans,
             save_plans,

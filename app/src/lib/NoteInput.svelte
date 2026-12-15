@@ -25,14 +25,18 @@
   /** Every note in use, with how often and how often with `category`. */
   const known = $derived.by(() => {
     const m = new Map<string, { text: string; uses: number; here: number }>()
-    for (const t of data.txns) {
-      const text = t.note?.trim()
-      if (!text) continue
+    const add = (note: string | null | undefined, cat: string | null) => {
+      const text = note?.trim()
+      if (!text) return
       const k = text.toLowerCase()
       const e = m.get(k) ?? { text, uses: 0, here: 0 }
       e.uses++
-      if (category && (t.category === category || t.splits.some((p) => p.category === category))) e.here++
+      if (category && cat === category) e.here++
       m.set(k, e)
+    }
+    for (const t of data.txns) {
+      add(t.note, t.category)
+      for (const p of t.splits) add(p.note, p.category)
     }
     return [...m.values()]
   })

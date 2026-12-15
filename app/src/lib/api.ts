@@ -54,12 +54,16 @@ export interface Txn {
    * repayments, lent and borrowed money, own-account transfers and loans.
    */
   counted: number
+  /** Marked by hand as someone else's money, not a move between your own accounts. */
+  not_own?: boolean
 }
 
 /** A part of a payment. Category `cash_back`: paid back outside the app, not counted. */
 export interface Split {
   amount: number
   category: string
+  /** This part's own note (sub-tag); the payment's note goes with the rest. */
+  note?: string | null
 }
 
 /** An earlier transaction a repayment might settle. */
@@ -130,6 +134,8 @@ export interface Api {
   setRepaidBy(paymentId: string, repayIds: string[]): Promise<void>
   /** Split a payment into parts (empty: one piece again). */
   setSplits(id: string, splits: Split[]): Promise<void>
+  /** Mark as someone else's money, not your own accounts (false: automatic). */
+  setNotOwn(id: string, notOwn: boolean): Promise<void>
   plans(): Promise<Plans>
   savePlans(plans: Plans): Promise<void>
   settings(): Promise<Settings>
@@ -165,6 +171,7 @@ const tauri: Api = {
   suggest: (repayId) => invoke('suggest', { repayId }),
   setRepaidBy: (paymentId, repayIds) => invoke('set_repaid_by', { paymentId, repayIds }),
   setSplits: (id, splits) => invoke('set_splits', { id, splits }),
+  setNotOwn: (id, notOwn) => invoke('set_not_own', { id, notOwn }),
   plans: () => invoke('get_plans'),
   savePlans: (plans) => invoke('save_plans', { plans }),
   settings: () => invoke('get_settings'),

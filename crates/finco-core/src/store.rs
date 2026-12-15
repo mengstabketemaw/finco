@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS txn_meta (
     note        TEXT,
     settles     TEXT,                  -- JSON list of txn ids this repays
     splits      TEXT,                  -- JSON list of {amount, category} parts
+    flow        TEXT,                  -- 'external': not your own money moving, set by hand
     updated_at  INTEGER NOT NULL,
     deleted     INTEGER NOT NULL DEFAULT 0
 );
@@ -67,6 +68,31 @@ CREATE TABLE IF NOT EXISTS unrecognized (
     reason      TEXT NOT NULL
 );
 "#;
+
+/// `txn_meta.flow`: not your own money moving.
+const FLOW_EXTERNAL: &str = "external";
+
+/// Undo the own-account guess for transactions marked by hand. Their other
+/// leg, if paired, was guessed from the same wrong idea, so it goes back to
+/// plain spending or income too.
+fn unmark_own_transfers(txns: &mut [Txn], ids: &HashSet<String>) {
+    let natural = |t: &Txn| match t.kind {
+        Kind::TransferIn | Kind::Credit | Kind::Deposit => Flow::Income,
+        _ => Flow::Spend,
+    };
+    for i in 0..txns.len() {
+        if !ids.contains(&txns[i].id) || txns[i].flow != Flow::Internal {
+            continue;
+        }
+        txns[i].flow = natural(&txns[i]);
+        if let Some(other) = txns[i].pair_id.take() {
+            if let Some(o) = txns.iter_mut().find(|o| o.id == other && o.flow == Flow::Internal) {
+                o.flow = natural(o);
+                o.pair_id = None;
+            }
+        }
+    }
+}
 
 pub struct Store {
     pub(crate) conn: Connection,
@@ -122,6 +148,9 @@ pub struct TxnView {
     /// 0 for repayments, lent and borrowed money (and for transfers between
     /// your own accounts and loans, which never count).
     pub counted: i64,
+    /// Marked by hand as someone else's money, not a transfer between your
+    /// own accounts.
+    pub not_own: bool,
 }
 
 /// What happened to one incoming SMS.
@@ -194,7 +223,7 @@ impl Store {
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA).context("creating schema")?;
         // Added after the first release.
-        for (table, col) in [("txn_meta", "settles"), ("txn_meta", "splits"), ("recipient_rules", "note")] {
+        for (table, col) in [("txn_meta", "settles"), ("txn_meta", "splits"), ("txn_meta", "flow"), ("recipient_rules", "note")] {
             let has: bool = conn.query_row(
                 "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
                 [table, col],
@@ -333,8 +362,10 @@ impl Store {
 
         type Meta = (Option<String>, Option<String>, Vec<String>, Vec<Split>);
         let mut meta: HashMap<String, Meta> = HashMap::new();
+        let mut not_own: HashSet<String> = HashSet::new();
         {
-            let mut st = self.conn.prepare("SELECT id, category, note, settles, splits FROM txn_meta WHERE deleted = 0")?;
+            let mut st =
+                self.conn.prepare("SELECT id, category, note, settles, splits, flow FROM txn_meta WHERE deleted = 0")?;
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -342,15 +373,20 @@ impl Store {
                     r.get(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
                 ))
             })?;
             for row in rows {
-                let (id, cat, note, settles, splits) = row?;
+                let (id, cat, note, settles, splits, flow) = row?;
                 let settles = settles.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 let splits = splits.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+                if flow.as_deref() == Some(FLOW_EXTERNAL) {
+                    not_own.insert(id.clone());
+                }
                 meta.insert(id, (cat, note, settles, splits));
             }
         }
+        unmark_own_transfers(&mut txns, &not_own);
         let rules: HashMap<String, (String, Option<String>)> = {
             let mut st = self.conn.prepare("SELECT key, category, note FROM recipient_rules WHERE deleted = 0")?;
             let v = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?;
@@ -371,7 +407,8 @@ impl Store {
                 .then(|| core.amount_rules.get(&t.amount).cloned())
                 .flatten();
             t.category = manual.or(learned).or(t.category.take()).or(by_amount);
-            out.push(TxnView { txn: t, note, settles, splits, repaid: 0, counted: 0 });
+            let not_own = not_own.contains(&t.id);
+            out.push(TxnView { txn: t, note, settles, splits, repaid: 0, counted: 0, not_own });
         }
         settle::apply(&mut out);
         Ok(out)
@@ -401,6 +438,18 @@ impl Store {
         })?;
         let after = self.transactions()?;
         Ok(after.iter().filter(|t| untagged.contains(t.txn.id.as_str()) && t.txn.category.is_some()).count())
+    }
+
+    /// Mark a transaction as someone else's money rather than a transfer
+    /// between your own accounts (false: back to automatic). A credit "from
+    /// Zemen Bank" can be a friend's Zemen account, not yours.
+    pub fn set_not_own(&self, id: &str, not_own: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO txn_meta (id, flow, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET flow = excluded.flow, updated_at = excluded.updated_at, deleted = 0",
+            params![id, not_own.then_some(FLOW_EXTERNAL), stamp()],
+        )?;
+        Ok(())
     }
 
     /// Record that `repay_id` pays back `settles` (empty: it pays back nothing).
@@ -440,7 +489,11 @@ impl Store {
 
     /// Split a payment into parts (empty: one piece again).
     pub fn set_splits(&self, id: &str, splits: &[Split]) -> Result<()> {
-        let parts: Vec<&Split> = splits.iter().filter(|p| p.amount > 0).collect();
+        let parts: Vec<Split> = splits
+            .iter()
+            .filter(|p| p.amount > 0)
+            .map(|p| Split { note: p.note.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(String::from), ..p.clone() })
+            .collect();
         let value = (!parts.is_empty()).then(|| serde_json::to_string(&parts)).transpose()?;
         self.conn.execute(
             "INSERT INTO txn_meta (id, splits, updated_at) VALUES (?1, ?2, ?3)
@@ -778,8 +831,8 @@ mod tests {
         let back = all.iter().find(|t| t.txn.flow == Flow::Income).unwrap().txn.id.clone();
         s.link(&back, &[bill.clone()]).unwrap();
         let parts = [
-            Split { amount: 100000, category: settle::CASH_BACK.into() },
-            Split { amount: 30000, category: "transport".into() },
+            Split { amount: 100000, category: settle::CASH_BACK.into(), note: None },
+            Split { amount: 30000, category: "transport".into(), note: Some("taxi home".into()) },
         ];
         s.set_splits(&bill, &parts).unwrap();
         let t = s.transactions().unwrap().into_iter().find(|t| t.txn.id == bill).unwrap();
@@ -849,6 +902,27 @@ mod tests {
         let t = &s.transactions().unwrap()[0].txn;
         assert_eq!((t.flow, t.kind), (Flow::Internal, Kind::TransferOut));
         assert!(s.receipts_to_fetch(10).unwrap().is_empty(), "fetched once");
+    }
+
+    #[test]
+    fn a_credit_from_your_bank_can_be_marked_as_someone_elses() {
+        let (s, p) = store();
+        // A Zemen message shows you bank there, so a telebirr credit "from
+        // Zemen Bank" looks like your own money.
+        let zemen = "Dear Customer your Account 131xxxxxxxx5678 has been debited with ETB 3000 to telebirr wallet 0911223344 \
+                     with reference 131ETTB260000001 on 23-Oct-2026. Your Current Balance is ETB 26172.78.";
+        s.ingest(&p, "Zemen Bank", zemen, T0).unwrap();
+        let from_zemen = "Dear Abebe,\nYou have received  ETB 1,500.00 by transaction number DJN2FFFFF2 on 2026-10-24 09:14:45 \
+                          from Zemen Bank to your telebirr Account 251911223344 - Abebe Kebede Tesfaye. Your current balance is ETB 3,000.00.";
+        s.ingest(&p, "127", from_zemen, T0 + 86_400_000).unwrap();
+        let find = |s: &Store| s.transactions().unwrap().into_iter().find(|t| t.txn.amount == 150000).unwrap();
+        let t = find(&s);
+        assert_eq!(t.txn.flow, Flow::Internal);
+        s.set_not_own(&t.txn.id, true).unwrap();
+        let t = find(&s);
+        assert_eq!((t.txn.flow, t.not_own, t.counted), (Flow::Income, true, 150000));
+        s.set_not_own(&t.txn.id, false).unwrap();
+        assert_eq!(find(&s).txn.flow, Flow::Internal);
     }
 
     #[test]

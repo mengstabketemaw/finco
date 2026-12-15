@@ -202,20 +202,25 @@ export interface SubTag {
   category: string | null
 }
 
-/** Notes as sub-tags: what was spent under each, biggest first. */
+/**
+ * Notes as sub-tags: what was spent under each, biggest first. A split
+ * part counts under its own note; the rest of the payment under the
+ * payment's note.
+ */
 export function subTags(txns: Txn[], from: number, to = Infinity, only: string | null = null): SubTag[] {
   const m = new Map<string, SubTag & { cats: Map<string, number> }>()
   for (const t of txns) {
     const ms = at(t)
-    const note = t.note?.trim()
-    if (!note || t.flow !== 'spend' || t.counted === 0 || ms < from || ms >= to) continue
-    if (only && t.category !== only) continue
-    const k = note.toLowerCase()
-    const e = m.get(k) ?? { note, amount: 0, count: 0, category: null, cats: new Map() }
-    e.amount += t.counted
-    e.count++
-    if (t.category) e.cats.set(t.category, (e.cats.get(t.category) ?? 0) + 1)
-    m.set(k, e)
+    if (t.flow !== 'spend' || t.counted === 0 || ms < from || ms >= to) continue
+    for (const part of pieces(t)) {
+      if (!part.note || (only && part.category !== only)) continue
+      const k = part.note.toLowerCase()
+      const e = m.get(k) ?? { note: part.note, amount: 0, count: 0, category: null, cats: new Map() }
+      e.amount += part.amount
+      e.count++
+      if (part.category) e.cats.set(part.category, (e.cats.get(part.category) ?? 0) + 1)
+      m.set(k, e)
+    }
   }
   return [...m.values()]
     .map(({ cats, ...e }) => ({ ...e, category: [...cats].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null }))

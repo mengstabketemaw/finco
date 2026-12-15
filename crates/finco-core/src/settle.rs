@@ -31,6 +31,9 @@ pub struct Split {
     /// Santim.
     pub amount: i64,
     pub category: String,
+    /// This part's own note (sub-tag). The payment's note goes with the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Paid back in cash, per its split parts.

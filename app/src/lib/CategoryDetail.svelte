@@ -11,21 +11,23 @@
   let sort = $state<'date' | 'amount'>('date')
   /** Sub-tag (note) the list is narrowed to: null all, '' the ones with no note. */
   let tag = $state<string | null>(null)
-  const tagKey = (t: Txn) => t.note?.trim().toLowerCase() ?? ''
+  const keyOf = (note: string | null) => note?.toLowerCase() ?? ''
 
-  /** Each payment with the amount that counts under this category. */
+  /**
+   * Each payment with the amount that counts under this category, split
+   * by sub-tag: its parts here, each with its own note (the rest of the
+   * payment has the payment's note).
+   */
   const rows = $derived.by(() => {
-    const out: { t: Txn; amount: number }[] = []
+    const out: { t: Txn; amount: number; parts: { amount: number; note: string | null }[] }[] = []
     for (const t of list) {
       // Fees: every charge on a transaction and fee-only transactions, as
       // well as payments tagged Fees.
-      let a = id === 'fees' ? t.fee + (t.kind === 'fee' && t.flow === 'spend' ? t.counted : 0) : 0
-      if (t.flow === 'spend' && t.kind !== 'fee') {
-        a += pieces(t)
-          .filter((p) => p.category === id)
-          .reduce((s, p) => s + p.amount, 0)
-      }
-      if (a > 0) out.push({ t, amount: a })
+      const fee = id === 'fees' ? t.fee + (t.kind === 'fee' && t.flow === 'spend' ? t.counted : 0) : 0
+      const parts = t.flow === 'spend' && t.kind !== 'fee' ? pieces(t).filter((p) => p.category === id) : []
+      if (fee > 0) parts.push({ category: id, amount: fee, note: null })
+      const a = parts.reduce((s, p) => s + p.amount, 0)
+      if (a > 0) out.push({ t, amount: a, parts })
     }
     return out.sort((a, b) => (sort === 'amount' ? b.amount - a.amount : b.t.occurred_at.localeCompare(a.t.occurred_at)))
   })
@@ -35,17 +37,26 @@
   const tags = $derived.by(() => {
     const m = new Map<string, { key: string; label: string; amount: number; count: number }>()
     for (const r of rows) {
-      const key = tagKey(r.t)
-      const e = m.get(key) ?? { key, label: key ? r.t.note!.trim() : 'No note', amount: 0, count: 0 }
-      e.amount += r.amount
-      e.count++
-      m.set(key, e)
+      for (const part of r.parts) {
+        const key = keyOf(part.note)
+        const e = m.get(key) ?? { key, label: part.note ?? 'No note', amount: 0, count: 0 }
+        e.amount += part.amount
+        e.count++
+        m.set(key, e)
+      }
     }
     // Biggest first, "No note" last.
     return [...m.values()].sort((a, b) => (a.key ? 0 : 1) - (b.key ? 0 : 1) || b.amount - a.amount)
   })
   const tagMax = $derived(Math.max(1, ...tags.map((x) => x.amount)))
-  const shown = $derived(tag === null ? rows : rows.filter((r) => tagKey(r.t) === tag))
+  /** Narrowed to one sub-tag: only the parts with that note count. */
+  const shown = $derived(
+    tag === null
+      ? rows
+      : rows
+          .map((r) => ({ ...r, amount: r.parts.filter((p) => keyOf(p.note) === tag).reduce((s, p) => s + p.amount, 0) }))
+          .filter((r) => r.amount > 0),
+  )
 
   /** By date: grouped under day headings. By amount: one list. */
   const groups = $derived.by(() => {
@@ -125,13 +136,14 @@
   <div class="body">
     {#each groups as g (g.d)}
       {#if g.d}<div class="day small">{dayLabel(g.d)}</div>{/if}
-      {#each g.rows as { t, amount } (t.id)}
+      {#each g.rows as { t, amount, parts } (t.id)}
+        {@const notes = [...new Set(parts.map((p) => p.note).filter(Boolean))]}
         {@const extra = why(t, amount)}
         <button class="item" onclick={() => (ui.open = t.id)}>
           <span class="who">
             <span class="name">{title(t)}</span>
             <span class="sub muted">{#if !g.d}{dayLabel(day(t))} · {/if}{time(t)} · {where(t)}</span>
-            {#if t.note}<span class="note">“{t.note}”</span>{/if}
+            {#if notes.length}<span class="note">“{notes.join('”, “')}”</span>{/if}
           </span>
           <span class="amt">
             {birr(amount)}

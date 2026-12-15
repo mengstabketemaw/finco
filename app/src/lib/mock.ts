@@ -13,6 +13,8 @@ interface Saved {
   /** Repayment id → ids it pays back. */
   settles: Record<string, string[]>
   splits: Record<string, Split[]>
+  /** Ids marked as someone else's money, not your own accounts. */
+  notOwn?: string[]
   /** Recipient key → category, learned from "remember". */
   learned: Record<string, string>
   /** Recipient key → note that goes with the learned category. */
@@ -100,8 +102,14 @@ const cashBack = (t: Txn) => t.splits.filter((p) => p.category === 'cash_back').
 
 /** The same rules as finco_core::settle, simplified. */
 async function views(): Promise<Txn[]> {
+  const notOwn = new Set(saved.notOwn ?? [])
+  const unpaired = new Set<string>()
+  for (const t of await raw()) if (notOwn.has(t.id) && t.flow === 'internal' && t.pair_id) unpaired.add(t.pair_id)
+  const natural = (t: Txn) => (['transfer_in', 'credit', 'deposit'].includes(t.kind) ? 'income' : 'spend') as Txn['flow']
   const all = (await raw()).map((t) => ({
     ...t,
+    ...((notOwn.has(t.id) || unpaired.has(t.id)) && t.flow === 'internal' ? { flow: natural(t), pair_id: null } : {}),
+    not_own: notOwn.has(t.id),
     category: categoryOf(t),
     // A note set here, else the one in the data, else the recipient's remembered one.
     note: (t.id in saved.notes ? saved.notes[t.id] : t.note) || learnedNote(t),
@@ -173,9 +181,15 @@ export const mock: Api = {
   },
 
   async setSplits(id, splits) {
-    const parts = splits.filter((p) => p.amount > 0)
+    const parts = splits.filter((p) => p.amount > 0).map((p) => ({ ...p, note: p.note?.trim() || null }))
     if (parts.length) saved.splits[id] = parts
     else delete saved.splits[id]
+    save()
+  },
+
+  async setNotOwn(id, notOwn) {
+    const list = (saved.notOwn ?? []).filter((x) => x !== id)
+    saved.notOwn = notOwn ? [...list, id] : list
     save()
   },
 

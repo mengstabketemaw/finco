@@ -40,6 +40,7 @@ create table if not exists public.txn_meta (
   note        text,
   settles     text,
   splits      text,
+  flow        text,
   updated_at  bigint  not null,
   deleted     integer not null default 0,
   synced_at   timestamptz not null default clock_timestamp(),
@@ -50,6 +51,8 @@ create table if not exists public.txn_meta (
 alter table public.txn_meta add column if not exists settles text;
 -- Added later: a payment split into parts with their own categories.
 alter table public.txn_meta add column if not exists splits text;
+-- Added later: 'external' marks a transfer as someone else's money, not your own.
+alter table public.txn_meta add column if not exists flow text;
 
 create table if not exists public.recipient_rules (
   user_id     uuid    not null default auth.uid() references auth.users on delete cascade,

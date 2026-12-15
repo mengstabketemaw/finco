@@ -39,6 +39,12 @@
     }
   }
 
+  async function setNotOwn(notOwn: boolean) {
+    if (!t) return
+    await api.setNotOwn(t.id, notOwn)
+    await reload()
+  }
+
   const flowText: Record<string, string> = {
     internal: 'Moved between your own accounts. Not counted as spending or income.',
     loan: "Credit movement. The payment it covered is counted on its own, so this isn't counted again.",
@@ -62,6 +68,17 @@
 
     {#if flowText[t.flow]}
       <p class="note-box small">{flowText[t.flow]}</p>
+    {/if}
+    {#if t.flow === 'internal'}
+      <button class="ghost not-own" onclick={() => setNotOwn(true)}>
+        Not my account — count as {['transfer_in', 'credit', 'deposit'].includes(t.kind) ? 'income' : 'spending'}
+      </button>
+    {:else if t.not_own}
+      <p class="note-box small row">
+        <span>Marked as not your own account.</span>
+        <span class="spacer"></span>
+        <button class="ghost link" onclick={() => setNotOwn(false)}>Undo</button>
+      </p>
     {/if}
 
     <Settle {t} />
@@ -190,6 +207,11 @@
   }
   .link {
     padding: 0;
+    color: var(--accent);
+  }
+  .not-own {
+    align-self: flex-start;
+    padding-left: 0;
     color: var(--accent);
   }
 </style>

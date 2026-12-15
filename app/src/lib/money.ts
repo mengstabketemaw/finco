@@ -151,18 +151,22 @@ export function category(id: string | null): Category {
  * is left, in order), then the rest under the payment's own category (null:
  * untagged). Parts paid back in cash are already out of `counted`.
  */
-export function pieces(t: Txn): { category: string | null; amount: number }[] {
+export function pieces(t: Txn): { category: string | null; amount: number; note: string | null }[] {
   let left = t.counted
-  const out: { category: string | null; amount: number }[] = []
+  const out: { category: string | null; amount: number; note: string | null }[] = []
   for (const p of t.splits ?? []) {
     if (p.category === CASH_BACK.id) continue
     const a = Math.min(p.amount, left)
-    if (a > 0) out.push({ category: p.category, amount: a })
+    if (a > 0) out.push({ category: p.category, amount: a, note: p.note?.trim() || null })
     left -= a
   }
-  if (left > 0) out.push({ category: t.category, amount: left })
+  if (left > 0) out.push({ category: t.category, amount: left, note: t.note?.trim() || null })
   return out
 }
+
+/** Every note on a payment: its own and its split parts'. */
+export const notesOf = (t: Txn): string[] =>
+  [t.note, ...(t.splits ?? []).map((p) => p.note)].map((n) => n?.trim()).filter((n): n is string => !!n)
 
 /** What's counted but not covered by split parts: the payment's own category's share. */
 export function rest(t: Txn): number {
