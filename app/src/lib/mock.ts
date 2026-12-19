@@ -1,9 +1,9 @@
 // Browser stand-in for the backend: transactions come from
-// public/dev-data.json (made by `cargo run -p finco-core --example export`),
+// app/dev-data.json (made by `cargo run -p finco-core --example export`),
 // and edits are kept in localStorage.
 
-import type { Api, Plans, Settings, Split, Suggestion, Txn } from './api'
-import { recipientKey } from './money'
+import type { Api, Plans, Settings, Split, Suggestion, Txn, Whose } from './api'
+import { isIncoming, recipientKey } from './money'
 
 const KEY = 'finco.mock'
 
@@ -13,8 +13,10 @@ interface Saved {
   /** Repayment id → ids it pays back. */
   settles: Record<string, string[]>
   splits: Record<string, Split[]>
-  /** Ids marked as someone else's money, not your own accounts. */
-  notOwn?: string[]
+  /** Whose money a transfer was, set by hand. */
+  whose: Record<string, Whose>
+  /** Recipient key, else transaction id → name typed in. */
+  names: Record<string, string>
   /** Recipient key → category, learned from "remember". */
   learned: Record<string, string>
   /** Recipient key → note that goes with the learned category. */
@@ -29,6 +31,8 @@ function load(): Saved {
     notes: {},
     settles: {},
     splits: {},
+    whose: {},
+    names: {},
     learned: {},
     learnedNotes: {},
     plans: {
@@ -102,14 +106,22 @@ const cashBack = (t: Txn) => t.splits.filter((p) => p.category === 'cash_back').
 
 /** The same rules as finco_core::settle, simplified. */
 async function views(): Promise<Txn[]> {
-  const notOwn = new Set(saved.notOwn ?? [])
+  const notOwn = new Set(Object.keys(saved.whose).filter((id) => saved.whose[id] === 'external'))
   const unpaired = new Set<string>()
   for (const t of await raw()) if (notOwn.has(t.id) && t.flow === 'internal' && t.pair_id) unpaired.add(t.pair_id)
-  const natural = (t: Txn) => (['transfer_in', 'credit', 'deposit'].includes(t.kind) ? 'income' : 'spend') as Txn['flow']
+  const natural = (t: Txn) => (isIncoming(t) ? 'income' : 'spend') as Txn['flow']
+  /** A name typed in, or "it was me", for a transaction that names nobody. */
+  const answered = (t: Txn): Partial<Txn> => {
+    if (!t.unknown_party) return {}
+    if (saved.whose[t.id] === 'own') return { flow: 'internal', unknown_party: false }
+    const name = saved.names[recipientKey(t) ?? t.id]
+    return name ? { counterparty: name, description: t.description ?? t.counterparty, named: true, unknown_party: false, flow: natural(t) } : {}
+  }
   const all = (await raw()).map((t) => ({
     ...t,
     ...((notOwn.has(t.id) || unpaired.has(t.id)) && t.flow === 'internal' ? { flow: natural(t), pair_id: null } : {}),
-    not_own: notOwn.has(t.id),
+    ...answered(t),
+    whose: saved.whose[t.id] ?? null,
     category: categoryOf(t),
     // A note set here, else the one in the data, else the recipient's remembered one.
     note: (t.id in saved.notes ? saved.notes[t.id] : t.note) || learnedNote(t),
@@ -187,9 +199,18 @@ export const mock: Api = {
     save()
   },
 
-  async setNotOwn(id, notOwn) {
-    const list = (saved.notOwn ?? []).filter((x) => x !== id)
-    saved.notOwn = notOwn ? [...list, id] : list
+  async setWhose(id, whose) {
+    if (whose) saved.whose[id] = whose
+    else delete saved.whose[id]
+    save()
+  },
+
+  async setParty(id, name) {
+    const t = (await raw()).find((t) => t.id === id)
+    if (!t) return
+    const key = recipientKey(t) ?? id
+    if (name.trim()) saved.names[key] = name.trim()
+    else delete saved.names[key]
     save()
   },
 

@@ -1,7 +1,7 @@
 # Arch package for finco, built from this checkout.
 #   cd packaging/arch && makepkg -f
 pkgname=finco
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Personal finance tracker from bank SMS"
 arch=('x86_64')

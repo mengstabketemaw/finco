@@ -5,6 +5,7 @@
 node_modules
 app/dist
 # Real transactions exported for previewing the UI.
+app/dev-data.json
 app/public/dev-data.json
 # makepkg output
 packaging/arch/*.pkg.tar.*

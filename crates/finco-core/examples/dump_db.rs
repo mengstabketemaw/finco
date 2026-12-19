@@ -2,7 +2,7 @@
 //! phone with `adb exec-out run-as dev.finco.app cat files/finco.db`).
 //!
 //!     cargo run -p finco-core --example dump_db -- finco.db 2026-10-22
-//!     cargo run -p finco-core --example dump_db -- finco.db --json > app/public/dev-data.json
+//!     cargo run -p finco-core --example dump_db -- finco.db --json > app/dev-data.json
 //!
 //! `--json` writes all of them in the app's format, for the browser preview
 //! (real data: the file is git-ignored).

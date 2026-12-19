@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "finco-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "finco-core",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "finco-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "finco-sync"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",

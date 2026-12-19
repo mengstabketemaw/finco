@@ -25,6 +25,16 @@ class MainActivity : TauriActivity() {
     else Inbox.scan(this)
   }
 
+  override fun onStart() {
+    super.onStart()
+    Updates.onOpen(this)
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations) Updates.onLeave(this)
+  }
+
   override fun onResume() {
     super.onResume()
     // Catch anything that arrived while the receiver couldn't run.

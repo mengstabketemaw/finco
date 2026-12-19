@@ -3,7 +3,7 @@
 //! has its own database.
 //!
 //!     FINCO_OWN_NUMBERS=09XXXXXXXX cargo run -p finco-core --example export -- \
-//!         export.sms.json > app/public/dev-data.json
+//!         export.sms.json > app/dev-data.json
 //!
 //! The output holds real amounts and names: keep it out of git (it is ignored).
 

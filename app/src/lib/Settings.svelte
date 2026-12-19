@@ -85,6 +85,8 @@
       <p class="small muted">Preview mode: {data.txns.length} transactions loaded from <code>dev-data.json</code>. Sync and SMS reading are in the app.</p>
     </section>
   {/if}
+
+  <p class="small muted">finco {__APP_VERSION__}</p>
 </div>
 
 <style>

@@ -7,6 +7,10 @@
     <!-- "What was this?" after each payment. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Installs its own updates from GitHub releases (Updates.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
@@ -37,6 +41,7 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".AnswerReceiver" android:exported="false" />
+        <receiver android:name=".UpdateReceiver" android:exported="false" />
 
         <provider
           android:name="androidx.core.content.FileProvider"
