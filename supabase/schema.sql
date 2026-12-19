@@ -51,7 +51,7 @@ create table if not exists public.txn_meta (
 alter table public.txn_meta add column if not exists settles text;
 -- Added later: a payment split into parts with their own categories.
 alter table public.txn_meta add column if not exists splits text;
--- Added later: 'external' marks a transfer as someone else's money, not your own.
+-- Added later: whose money a transfer was: 'external' (someone else's) or 'own'.
 alter table public.txn_meta add column if not exists flow text;
 
 create table if not exists public.recipient_rules (

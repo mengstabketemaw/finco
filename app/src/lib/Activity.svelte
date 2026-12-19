@@ -2,7 +2,7 @@
   import PeriodBar from './PeriodBar.svelte'
   import TxnRow from './TxnRow.svelte'
   import type { Flow, Txn } from './api'
-  import { birr, day, dayLabel, needsTag, notesOf, title, toSantim } from './money'
+  import { birr, day, dayLabel, needsSender, needsTag, notesOf, title, toSantim } from './money'
   import { inPeriod, periods } from './budget'
   import { data, ui } from './store.svelte'
 
@@ -40,7 +40,7 @@
       case 'all':
         return true
       case 'untagged':
-        return needsTag(t)
+        return needsTag(t) || needsSender(t)
       case 'unknown':
         return t.category === 'unknown'
       default:

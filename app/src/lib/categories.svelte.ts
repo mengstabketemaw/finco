@@ -30,6 +30,7 @@ export const DEFAULT_CATEGORIES: CategoryLists = {
     { id: 'education', label: 'Education', emoji: '📚' },
     { id: 'fun', label: 'Fun', emoji: '🎉' },
     { id: 'impulse', label: 'Impulse', emoji: '⚡' },
+    { id: 'emergency', label: 'Emergency', emoji: '🚨' },
     { id: 'big', label: 'Big one-offs', emoji: '💸' },
     { id: 'lent', label: 'Lent', emoji: '🤲' },
     { id: 'fees', label: 'Fees', emoji: '🏦' },
@@ -45,8 +46,8 @@ export const DEFAULT_CATEGORIES: CategoryLists = {
   ],
 }
 
-/** The app depends on these (lent and borrowed money, fees, "don't know"): they can be renamed, not removed. */
-export const FIXED = new Set(['lent', 'unknown', 'fees', 'borrowed'])
+/** The app depends on these (lent and borrowed money, emergencies, fees, "don't know"): they can be renamed, not removed. */
+export const FIXED = new Set(['lent', 'unknown', 'fees', 'borrowed', 'emergency'])
 
 /** The current lists, filled from the settings on every reload. */
 export const cats = $state<CategoryLists>(structuredClone(DEFAULT_CATEGORIES))
@@ -57,7 +58,10 @@ export function setCategories(saved: CategoryLists | undefined) {
   for (const kind of ['spend', 'income'] as const) {
     const list = structuredClone(lists[kind] ?? DEFAULT_CATEGORIES[kind])
     for (const d of DEFAULT_CATEGORIES[kind]) {
-      if (FIXED.has(d.id) && !list.some((c) => c.id === d.id)) list.push(structuredClone(d))
+      if (!FIXED.has(d.id) || list.some((c) => c.id === d.id)) continue
+      // Emergency came later: next to the other one-offs, not at the end.
+      const big = d.id === 'emergency' ? list.findIndex((c) => c.id === 'big') : -1
+      list.splice(big >= 0 ? big : list.length, 0, structuredClone(d))
     }
     cats[kind] = list.map((c) => (FIXED.has(c.id) ? { ...c, hidden: false } : c))
   }

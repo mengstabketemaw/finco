@@ -6,7 +6,7 @@
 // months. Weekly limits run Monday to Sunday regardless of the salary.
 
 import type { Bill, Plans, Txn } from './api'
-import { birr, category, dayLabel, pieces } from './money'
+import { EMERGENCY, birr, category, dayLabel, pieces } from './money'
 
 const DAY = 86_400_000
 /** Messages are in Addis Ababa time, UTC+3 all year. */
@@ -178,36 +178,73 @@ export interface Budget {
   spent: number
   /** Bills not paid yet, kept aside. */
   reserved: number
-  /** What can still be spent while keeping the savings target and the bills. */
+  /** Emergencies, part of `spent`. They come out of savings: */
+  emergency: number
+  /** first this period's savings target, */
+  fromGoal: number
+  /** then what earlier periods kept, */
+  fromEarlier: number
+  /** and only what neither covers out of `left`. */
+  uncovered: number
+  /** What can still be spent while keeping the bills and what's left of the savings target. */
   left: number
   perDay: number | null
+  /** Everyday spending per day so far; null unless a salary period is running. */
+  pace: number | null
   /** income − spent; for a running period, what's saved if nothing else is spent. */
   saved: number
   /** Saved at the end of the period if day-to-day spending keeps its pace so far. */
   projectedSaved: number | null
 }
 
-export function budget(list: Txn[], p: Period, plans: Plans, now = Date.now()): Budget {
+/** Spent on emergencies. */
+export const emergencies = (list: Txn[]): number =>
+  list
+    .filter((t) => t.flow === 'spend')
+    .flatMap(pieces)
+    .filter((part) => part.category === EMERGENCY)
+    .reduce((s, part) => s + part.amount, 0)
+
+/** What the finished salary periods before this one kept, all together. */
+export function keptBefore(txns: Txn[], all: Period[], index: number): number {
+  const sum = all
+    .slice(index + 1)
+    .filter((p) => p.kind === 'cycle')
+    .reduce((s, p) => {
+      const t = totals(txns.filter((x) => inPeriod(x, p)))
+      return s + t.income - t.spent
+    }, 0)
+  return Math.max(0, sum)
+}
+
+/** `earlier`: savings from before this period that an emergency can use (see `keptBefore`). */
+export function budget(list: Txn[], p: Period, plans: Plans, now = Date.now(), earlier = 0): Budget {
   const tot = totals(list)
   const income = tot.income
   const saveTarget = p.kind === 'cycle' ? Math.round((income * plans.save_percent) / 100) : 0
   const bills = billStates(list, p, plans)
   const reserved = bills.filter((b) => !b.paid).reduce((s, b) => s + b.bill.amount, 0)
   const running = p.end === null
-  const left = income - saveTarget - tot.spent - reserved
+  const emergency = emergencies(list)
+  const fromGoal = Math.min(emergency, saveTarget)
+  const fromEarlier = Math.min(emergency - fromGoal, earlier)
+  const uncovered = emergency - fromGoal - fromEarlier
+  const left = income - saveTarget - (tot.spent - emergency) - uncovered - reserved
   const s = span(p, now)
   const perDay = running && s.left + 1 > 0 ? Math.floor(left / (s.left + 1)) : null
 
   let projectedSaved: number | null = null
+  let pace: number | null = null
   if (running && p.kind === 'cycle') {
     // Day-to-day pace: spending other than bills and one-offs.
-    const fixed = new Set(['big', ...plans.bills.map((b) => b.category)])
+    const fixed = new Set([EMERGENCY, 'big', ...plans.bills.map((b) => b.category)])
     const dayToDay = list
       .filter((t) => t.flow === 'spend')
       .reduce((sum, t) => sum + t.fee + pieces(t).filter((part) => !fixed.has(part.category ?? '')).reduce((s, part) => s + part.amount, 0), 0)
+    pace = Math.round(dayToDay / s.elapsed)
     projectedSaved = income - tot.spent - reserved - Math.round((dayToDay / s.elapsed) * s.left)
   }
-  return { income, saveTarget, spent: tot.spent, reserved, left, perDay, saved: income - tot.spent, projectedSaved }
+  return { income, saveTarget, spent: tot.spent, reserved, emergency, fromGoal, fromEarlier, uncovered, left, perDay, pace, saved: income - tot.spent, projectedSaved }
 }
 
 // ── Weekly limits ───────────────────────────────────────────────────────────
@@ -278,11 +315,30 @@ export function insights(txns: Txn[], all: Period[], index: number, plans: Plans
 
   if (p.kind === 'cycle') {
     if (running && b.projectedSaved !== null) {
-      const good = b.projectedSaved >= b.saveTarget
-      out.push({
-        tone: good ? 'good' : 'bad',
-        text: `At this pace you'll keep about ${birr(Math.max(0, b.projectedSaved), true)} of your salary (target ${birr(b.saveTarget, true)}).`,
-      })
+      // Judged on everyday spending: an emergency isn't overspending.
+      const everyday = b.projectedSaved + b.emergency
+      const good = everyday >= b.saveTarget
+      if (b.emergency) {
+        out.push({
+          tone: good ? 'good' : 'bad',
+          text: `Everyday spending is ${good ? 'on track' : 'over plan'}: without the emergency you'd keep about ${birr(Math.max(0, everyday), true)} (target ${birr(b.saveTarget, true)}).`,
+        })
+        out.push({
+          tone: 'info',
+          text:
+            b.projectedSaved < 0
+              ? `With it, at this pace you'll use about ${birr(-b.projectedSaved, true)} of earlier savings this month.`
+              : `With it, at this pace you'll still keep about ${birr(b.projectedSaved, true)}.`,
+        })
+      } else {
+        out.push({
+          tone: good ? 'good' : 'bad',
+          text:
+            b.projectedSaved >= 0
+              ? `At this pace you'll keep about ${birr(b.projectedSaved, true)} of your salary (target ${birr(b.saveTarget, true)}).`
+              : `At this pace you'll spend about ${birr(-b.projectedSaved, true)} more than came in.`,
+        })
+      }
     } else if (!running) {
       const good = b.saved >= b.saveTarget
       out.push({
@@ -314,6 +370,8 @@ export function insights(txns: Txn[], all: Period[], index: number, plans: Plans
   if (unknown) {
     out.push({ tone: 'info', text: `Unknown: ${birr(unknown.amount, true)} over ${unknown.count} payments. Tag them in Review when you remember.` })
   }
+  const emergency = tot.byCategory.find((c) => c.id === 'emergency')
+  if (emergency) out.push({ tone: 'info', text: `Emergencies: ${birr(emergency.amount, true)}, paid from savings, not the budget.` })
   const big = tot.byCategory.find((c) => c.id === 'big')
   if (big) out.push({ tone: 'info', text: `Big one-offs: ${birr(big.amount, true)}, kept out of the weekly limits.` })
   if (tot.fees) out.push({ tone: 'info', text: `Fees and credit charges: ${birr(tot.fees)}.` })
@@ -325,7 +383,7 @@ export function insights(txns: Txn[], all: Period[], index: number, plans: Plans
     const scale = running ? span(p, now).elapsed / span(prev, now).total : 1
     const prevBy = new Map(prevTot.byCategory.map((c) => [c.id, c.amount * scale]))
     const changes = tot.byCategory
-      .filter((c) => c.id !== 'fees' && c.id !== 'big')
+      .filter((c) => c.id !== 'fees' && c.id !== EMERGENCY && c.id !== 'big')
       .map((c) => ({ id: c.id, now: c.amount, before: prevBy.get(c.id) ?? 0 }))
       .filter((c) => c.before > 0 && Math.abs(c.now - c.before) >= 30000 && Math.abs(c.now - c.before) / c.before >= 0.25)
       .sort((a, b) => Math.abs(b.now - b.before) - Math.abs(a.now - a.before))

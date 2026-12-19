@@ -115,8 +115,10 @@ object Ask {
     minimumFractionDigits = 2; maximumFractionDigits = 2
   }.format(santim / 100.0)
 
+  /** A wallet with no name shows its number: "telebirr 0911223344". */
   private fun who(txn: JSONObject, fallback: String): String =
-    txn.optString("counterparty").takeIf { it.isNotEmpty() && it != "null" }
+    txn.optString("target_number").takeIf { txn.optString("counterparty") == "telebirr" && it.isNotEmpty() && it != "null" }?.let { "telebirr $it" }
+      ?: txn.optString("counterparty").takeIf { it.isNotEmpty() && it != "null" }
       ?: txn.optString("description").takeIf { it.isNotEmpty() && it != "null" }
       ?: fallback
 
@@ -158,15 +160,17 @@ object Ask {
     val notificationId = id.hashCode()
     val amount = birr(txn.getLong("amount"))
     val who = who(txn, "a payment")
+    // Nobody named: no quick tags, it has to be named first.
+    val unknown = txn.optBoolean("unknown_party")
     val open = openApp(ctx)
     val b = NotificationCompat.Builder(ctx, CHANNEL)
       .setSmallIcon(R.drawable.ic_notify)
       .setContentTitle("ETB $amount to $who")
-      .setContentText("What was this? Tap for more categories.")
+      .setContentText(if (unknown) "Who was this? Tap to name them in Review." else "What was this? Tap for more categories.")
       .setContentIntent(open)
       .setAutoCancel(true)
       .setCategory(NotificationCompat.CATEGORY_REMINDER)
-    QUICK.forEachIndexed { i, (category, label) ->
+    if (!unknown) QUICK.forEachIndexed { i, (category, label) ->
       val answer = Intent(ctx, AnswerReceiver::class.java)
         .putExtra(EXTRA_ID, id)
         .putExtra(EXTRA_CATEGORY, category)

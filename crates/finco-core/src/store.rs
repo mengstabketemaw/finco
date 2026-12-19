@@ -8,7 +8,9 @@
 //!   which earlier transactions it repays (see `settle`).
 //! - `recipient_rules`: "always use this category for this recipient".
 //! - `settings`: JSON values (`plans`, `settings`); keys starting with
-//!   `local.` stay on this device.
+//!   `local.` stay on this device. `name:<recipient key>` and
+//!   `name:txn:<transaction id>` hold a name typed in for someone the
+//!   messages don't name.
 //! - `unrecognized` (this device only, never synced): messages from a known
 //!   sender that mention money but match no rule, kept with their text so a
 //!   new format can be added.
@@ -26,7 +28,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::parse::{Kind, Outcome, Parsed, Parser, Sms};
-use crate::reconcile::{reconcile, txn_id, Flow, Txn};
+use crate::receipt::Receipt;
+use crate::reconcile::{names_only_a_bank, reconcile, txn_id, Flow, Txn};
 use crate::settle::{self, Split, Suggestion};
 
 const SCHEMA: &str = r#"
@@ -71,6 +74,37 @@ CREATE TABLE IF NOT EXISTS unrecognized (
 
 /// `txn_meta.flow`: not your own money moving.
 const FLOW_EXTERNAL: &str = "external";
+/// `txn_meta.flow`: your own money moving, confirmed by hand.
+const FLOW_OWN: &str = "own";
+
+fn is_incoming(t: &Txn) -> bool {
+    matches!(t.kind, Kind::TransferIn | Kind::Credit | Kind::Deposit)
+}
+
+/// Whether a transfer's message leaves out who was on the other side: no
+/// name at all, or only a bank's or wallet's. Nothing about these is guessed
+/// (no tag by amount); Review asks.
+fn unknown_party(t: &Txn) -> bool {
+    matches!(t.kind, Kind::TransferOut | Kind::TransferIn | Kind::Debit | Kind::Credit)
+        && t.pair_id.is_none()
+        && match t.flow {
+            Flow::Spend | Flow::Income => true,
+            // Money in "from Zemen Bank", guessed to be yours. Money out
+            // is internal only when it went to your own number.
+            Flow::Internal => is_incoming(t),
+            Flow::Loan => false,
+        }
+        && t.counterparty.as_deref().is_none_or(names_only_a_bank)
+}
+
+/// The `settings` key of the name typed in for a transaction's other side:
+/// per recipient when the message identifies one, else for it alone.
+fn name_key(recipient: Option<&str>, id: &str) -> String {
+    match recipient {
+        Some(k) => format!("name:{k}"),
+        None => format!("name:txn:{id}"),
+    }
+}
 
 /// Undo the own-account guess for transactions marked by hand. Their other
 /// leg, if paired, was guessed from the same wrong idea, so it goes back to
@@ -119,8 +153,10 @@ pub fn message_id(sender: &str, received_ms: i64, body: &str) -> String {
 }
 
 /// Who a payment went to, for learning categories: the account (or merchant
-/// code), else the name, else the number a package was for. A bank debit
-/// with no detail has no key and is never auto-tagged.
+/// code), else the wallet's number, else the name; for a package, the number
+/// it was for. A debit with no detail, or one that names only a bank or
+/// wallet ("telebirr"), has no key: a rule for it would tag everyone paid
+/// through that bank.
 pub fn recipient_key(t: &Txn) -> Option<String> {
     if matches!(t.kind, Kind::Package | Kind::Airtime) {
         return t.target_number.as_ref().map(|n| format!("number:{n}"));
@@ -128,7 +164,10 @@ pub fn recipient_key(t: &Txn) -> Option<String> {
     if let Some(a) = &t.counterparty_account {
         return Some(format!("{}:acct:{a}:{}", t.source, t.counterparty.as_deref().unwrap_or("").to_lowercase()));
     }
-    t.counterparty.as_ref().map(|c| format!("{}:name:{}", t.source, c.to_lowercase()))
+    if let (Kind::TransferOut, Some(n)) = (t.kind, &t.target_number) {
+        return Some(format!("wallet:{n}"));
+    }
+    t.counterparty.as_ref().filter(|c| !names_only_a_bank(c)).map(|c| format!("{}:name:{}", t.source, c.to_lowercase()))
 }
 
 /// A transaction as the app shows it.
@@ -148,9 +187,15 @@ pub struct TxnView {
     /// 0 for repayments, lent and borrowed money (and for transfers between
     /// your own accounts and loans, which never count).
     pub counted: i64,
-    /// Marked by hand as someone else's money, not a transfer between your
-    /// own accounts.
-    pub not_own: bool,
+    /// Set by hand: `external` (someone else's money, not a transfer
+    /// between your own accounts) or `own`.
+    pub whose: Option<String>,
+    /// See [`recipient_key`]; worked out before any name typed in by hand.
+    pub recipient: Option<String>,
+    /// The messages don't say who was on the other side, and you haven't.
+    pub unknown_party: bool,
+    /// `counterparty` is a name typed in by hand.
+    pub named: bool,
 }
 
 /// What happened to one incoming SMS.
@@ -289,9 +334,9 @@ impl Store {
         Ok(Ingested { outcome: "parsed", ask, repay })
     }
 
-    /// CBE messages whose online receipt hasn't been looked up yet:
-    /// (message id, receipt id), at most `limit`.
-    pub fn receipts_to_fetch(&self, limit: usize) -> Result<Vec<(String, String)>> {
+    /// Messages whose online receipt hasn't been looked up yet, newest
+    /// first, with their id, at most `limit`.
+    pub fn receipts_to_fetch(&self, limit: usize) -> Result<Vec<(String, Receipt)>> {
         let mut st = self.conn.prepare("SELECT id, parsed FROM messages WHERE deleted = 0 ORDER BY received_at DESC")?;
         let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
@@ -299,7 +344,7 @@ impl Store {
             let (id, json) = row?;
             let Ok(p) = serde_json::from_str::<Parsed>(&json) else { continue };
             if let Some(receipt) = crate::receipt::wanted(&p) {
-                out.push((id, receipt.to_string()));
+                out.push((id, receipt));
                 if out.len() >= limit {
                     break;
                 }
@@ -310,12 +355,12 @@ impl Store {
 
     /// Fill a message in from its receipt (`None`: the bank has no receipt
     /// for it; don't ask again). The change syncs like any other.
-    pub fn apply_receipt(&self, message_id: &str, json: Option<&str>) -> Result<()> {
+    pub fn apply_receipt(&self, message_id: &str, body: Option<&str>) -> Result<()> {
         let stored: String =
             self.conn.query_row("SELECT parsed FROM messages WHERE id = ?1", [message_id], |r| r.get(0))?;
         let mut p: Parsed = serde_json::from_str(&stored)?;
-        match json {
-            Some(j) => crate::receipt::apply(&mut p, j)?,
+        match body {
+            Some(b) => crate::receipt::apply(&mut p, b)?,
             None => p.receipt_checked = true,
         }
         self.conn.execute(
@@ -362,7 +407,7 @@ impl Store {
 
         type Meta = (Option<String>, Option<String>, Vec<String>, Vec<Split>);
         let mut meta: HashMap<String, Meta> = HashMap::new();
-        let mut not_own: HashSet<String> = HashSet::new();
+        let mut whose: HashMap<String, String> = HashMap::new();
         {
             let mut st =
                 self.conn.prepare("SELECT id, category, note, settles, splits, flow FROM txn_meta WHERE deleted = 0")?;
@@ -380,13 +425,19 @@ impl Store {
                 let (id, cat, note, settles, splits, flow) = row?;
                 let settles = settles.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 let splits = splits.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-                if flow.as_deref() == Some(FLOW_EXTERNAL) {
-                    not_own.insert(id.clone());
+                if let Some(f) = flow {
+                    whose.insert(id.clone(), f);
                 }
                 meta.insert(id, (cat, note, settles, splits));
             }
         }
-        unmark_own_transfers(&mut txns, &not_own);
+        let external = whose.iter().filter(|(_, f)| *f == FLOW_EXTERNAL).map(|(id, _)| id.clone()).collect();
+        unmark_own_transfers(&mut txns, &external);
+        let names: HashMap<String, String> = {
+            let mut st = self.conn.prepare("SELECT key, value FROM settings WHERE deleted = 0 AND key LIKE 'name:%'")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            v
+        };
         let rules: HashMap<String, (String, Option<String>)> = {
             let mut st = self.conn.prepare("SELECT key, category, note FROM recipient_rules WHERE deleted = 0")?;
             let v = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?;
@@ -396,33 +447,64 @@ impl Store {
         let mut out = Vec::with_capacity(txns.len());
         for mut t in txns.drain(..) {
             let (manual, note, settles, splits) = meta.remove(&t.id).unwrap_or_default();
-            let rule = (t.flow == Flow::Spend).then(|| recipient_key(&t)).flatten().and_then(|k| rules.get(&k));
+            let recipient = recipient_key(&t);
+            let whose = whose.remove(&t.id);
+            let own = whose.as_deref() == Some(FLOW_OWN);
+            if own && t.pair_id.is_none() && matches!(t.flow, Flow::Spend | Flow::Income) {
+                t.flow = Flow::Internal;
+            }
+            let mut unknown = unknown_party(&t) && !own;
+            let name = unknown.then(|| names.get(&name_key(recipient.as_deref(), &t.id))).flatten();
+            if let Some(name) = name {
+                // Someone else sent it, so it wasn't your own money moving.
+                if t.flow == Flow::Internal {
+                    t.flow = Flow::Income;
+                }
+                // Keep which bank it went through.
+                if t.description.is_none() {
+                    t.description = t.counterparty.take();
+                }
+                t.counterparty = Some(name.clone());
+                unknown = false;
+            }
+            let rule = recipient.as_ref().filter(|_| t.flow == Flow::Spend).and_then(|k| rules.get(k));
             // The rule's note goes with its category: not onto a payment
             // tagged as something else by hand.
             let note = note.or_else(|| {
                 rule.filter(|(cat, _)| manual.as_ref().is_none_or(|m| m == cat)).and_then(|(_, n)| n.clone())
             });
             let learned = rule.map(|(cat, _)| cat.clone());
-            let by_amount = (t.flow == Flow::Spend && t.kind == Kind::TransferOut)
+            let by_amount = (t.flow == Flow::Spend && t.kind == Kind::TransferOut && !unknown)
                 .then(|| core.amount_rules.get(&t.amount).cloned())
                 .flatten();
             t.category = manual.or(learned).or(t.category.take()).or(by_amount);
-            let not_own = not_own.contains(&t.id);
-            out.push(TxnView { txn: t, note, settles, splits, repaid: 0, counted: 0, not_own });
+            out.push(TxnView {
+                txn: t,
+                note,
+                settles,
+                splits,
+                repaid: 0,
+                counted: 0,
+                whose,
+                recipient,
+                unknown_party: unknown,
+                named: name.is_some(),
+            });
         }
         settle::apply(&mut out);
         Ok(out)
     }
 
     /// Set a transaction's category (None: back to automatic). With
-    /// `remember`, every payment to the same recipient gets it unless set by
-    /// hand. Returns how many other untagged transactions got tagged.
+    /// `remember`, untagged and future payments to the same recipient get it
+    /// too; ones already tagged keep what they have. Returns how many other
+    /// untagged transactions got tagged.
     pub fn categorize(&self, id: &str, category: Option<&str>, remember: bool) -> Result<usize> {
         let before = self.transactions()?;
         let untagged: HashSet<&str> =
             before.iter().filter(|t| t.txn.category.is_none() && t.txn.id != id).map(|t| t.txn.id.as_str()).collect();
         let this = before.iter().find(|t| t.txn.id == id);
-        let key = this.and_then(|t| recipient_key(&t.txn));
+        let key = this.and_then(|t| t.recipient.clone());
         let note = this.and_then(|t| t.note.clone());
         let now = stamp();
         self.with_tx(|s| {
@@ -432,6 +514,7 @@ impl Store {
                 params![id, category, now],
             )?;
             if let (true, Some(key), Some(cat)) = (remember, &key, category) {
+                s.keep_tagged(&before, id, key, cat, note.as_deref())?;
                 s.remember(key, cat, note.as_deref())?;
             }
             Ok(())
@@ -440,16 +523,33 @@ impl Store {
         Ok(after.iter().filter(|t| untagged.contains(t.txn.id.as_str()) && t.txn.category.is_some()).count())
     }
 
-    /// Mark a transaction as someone else's money rather than a transfer
-    /// between your own accounts (false: back to automatic). A credit "from
-    /// Zemen Bank" can be a friend's Zemen account, not yours.
-    pub fn set_not_own(&self, id: &str, not_own: bool) -> Result<()> {
+    /// Say whose money a transfer was: `external` (someone else's) or `own`
+    /// (between your own accounts); `None`: back to automatic. A credit
+    /// "from Zemen Bank" can be a friend's Zemen account, not yours.
+    pub fn set_whose(&self, id: &str, whose: Option<&str>) -> Result<()> {
+        anyhow::ensure!(matches!(whose, None | Some(FLOW_EXTERNAL | FLOW_OWN)), "unknown owner {whose:?}");
         self.conn.execute(
             "INSERT INTO txn_meta (id, flow, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET flow = excluded.flow, updated_at = excluded.updated_at, deleted = 0",
-            params![id, not_own.then_some(FLOW_EXTERNAL), stamp()],
+            params![id, whose, stamp()],
         )?;
         Ok(())
+    }
+
+    /// Name who was on the other side of a transaction its message doesn't
+    /// name (empty: forget the name). A wallet number or account keeps the
+    /// name for all its payments; otherwise it's for this transaction alone.
+    pub fn set_party(&self, id: &str, name: &str) -> Result<()> {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let all = self.transactions()?;
+        let t = all.iter().find(|t| t.txn.id == id).context("no such transaction")?;
+        anyhow::ensure!(t.unknown_party || t.named, "the message already says who this was");
+        let key = name_key(t.recipient.as_deref(), id);
+        if name.is_empty() {
+            self.conn.execute("UPDATE settings SET deleted = 1, updated_at = ?2 WHERE key = ?1", params![key, stamp()])?;
+            return Ok(());
+        }
+        self.set_setting(&key, &name)
     }
 
     /// Record that `repay_id` pays back `settles` (empty: it pays back nothing).
@@ -515,14 +615,11 @@ impl Store {
     /// category (a payment with no category or recipient remembers nothing).
     pub fn set_note(&self, id: &str, note: &str, remember: bool) -> Result<()> {
         let note = Some(note.trim()).filter(|n| !n.is_empty());
-        let rule = if remember {
-            self.transactions()?
-                .into_iter()
-                .find(|t| t.txn.id == id && t.txn.flow == Flow::Spend)
-                .and_then(|t| Some((recipient_key(&t.txn)?, t.txn.category?)))
-        } else {
-            None
-        };
+        let before = if remember { self.transactions()? } else { Vec::new() };
+        let rule = before
+            .iter()
+            .find(|t| t.txn.id == id && t.txn.flow == Flow::Spend)
+            .and_then(|t| Some((t.recipient.clone()?, t.txn.category.clone()?)));
         self.with_tx(|s| {
             s.conn.execute(
                 "INSERT INTO txn_meta (id, note, updated_at) VALUES (?1, ?2, ?3)
@@ -530,10 +627,33 @@ impl Store {
                 params![id, note, stamp()],
             )?;
             if let Some((key, cat)) = &rule {
+                s.keep_tagged(&before, id, key, cat, note)?;
                 s.remember(key, cat, note)?;
             }
             Ok(())
         })
+    }
+
+    /// Before a rule for `key` is added or changed: payments that already
+    /// have a category from a rule keep it, and their note, as if set by
+    /// hand. A rule only ever tags what is untagged, never rewrites history.
+    fn keep_tagged(&self, before: &[TxnView], id: &str, key: &str, category: &str, note: Option<&str>) -> Result<()> {
+        for t in before {
+            if t.txn.id == id || t.txn.flow != Flow::Spend || t.recipient.as_deref() != Some(key) {
+                continue;
+            }
+            let Some(cat) = t.txn.category.as_deref() else { continue };
+            if cat == category && (t.note.is_none() || t.note.as_deref() == note) {
+                continue;
+            }
+            self.conn.execute(
+                "INSERT INTO txn_meta (id, category, note, updated_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET category = COALESCE(category, excluded.category),
+                     note = COALESCE(note, excluded.note), updated_at = excluded.updated_at, deleted = 0",
+                params![t.txn.id, cat, t.note, stamp()],
+            )?;
+        }
+        Ok(())
     }
 
     /// "Payments to `key` are `category`, noted `note`."
@@ -896,7 +1016,7 @@ mod tests {
         assert_eq!(s.transactions().unwrap()[0].txn.flow, Flow::Spend);
         let todo = s.receipts_to_fetch(10).unwrap();
         assert_eq!(todo.len(), 1);
-        assert_eq!(todo[0].1, "v2-aaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(todo[0].1, Receipt::Cbe("v2-aaaaaaaaaaaaaaaaaaaa".into()));
         let receipt = format!(r#"{{"creditAccountHolder":"Tele Birr Settlement Account","description":"TeleB{OWN}"}}"#);
         s.apply_receipt(&todo[0].0, Some(&receipt)).unwrap();
         let t = &s.transactions().unwrap()[0].txn;
@@ -918,11 +1038,95 @@ mod tests {
         let find = |s: &Store| s.transactions().unwrap().into_iter().find(|t| t.txn.amount == 150000).unwrap();
         let t = find(&s);
         assert_eq!(t.txn.flow, Flow::Internal);
-        s.set_not_own(&t.txn.id, true).unwrap();
+        assert!(t.unknown_party, "only a guess: Review asks");
+        s.set_whose(&t.txn.id, Some("external")).unwrap();
         let t = find(&s);
-        assert_eq!((t.txn.flow, t.not_own, t.counted), (Flow::Income, true, 150000));
-        s.set_not_own(&t.txn.id, false).unwrap();
+        assert_eq!((t.txn.flow, t.whose.as_deref(), t.counted), (Flow::Income, Some("external"), 150000));
+        s.set_whose(&t.txn.id, None).unwrap();
         assert_eq!(find(&s).txn.flow, Flow::Internal);
+
+        // Confirmed as your own: settled, nothing left to ask.
+        s.set_whose(&t.txn.id, Some("own")).unwrap();
+        let t = find(&s);
+        assert_eq!((t.txn.flow, t.unknown_party), (Flow::Internal, false));
+        s.set_whose(&t.txn.id, None).unwrap();
+
+        // Naming the sender makes it income from them, for this one only.
+        s.set_party(&t.txn.id, " Hana  Bekele ").unwrap();
+        let t = find(&s);
+        assert_eq!((t.txn.flow, t.counted, t.unknown_party), (Flow::Income, 150000, false));
+        assert_eq!(t.txn.counterparty.as_deref(), Some("Hana Bekele"));
+        assert_eq!(t.txn.description.as_deref(), Some("Zemen Bank"));
+        s.set_party(&t.txn.id, "").unwrap();
+        assert!(find(&s).unknown_party);
+    }
+
+    fn to_wallet(number: &str, amount: &str, n: u32) -> String {
+        format!(
+            "Dear Customer your Account 131xxxxxxxx5678 has been debited with ETB {amount} to telebirr wallet {number}              with reference 131ETTB2600000{n:02} on 23-Oct-2026. Your Current Balance is ETB 26172.78."
+        )
+    }
+
+    #[test]
+    fn a_wallet_rule_covers_that_number_only() {
+        let (s, p) = store();
+        for (i, (number, amount)) in [("0922000001", "220"), ("0922000001", "230"), ("0933000002", "500")].iter().enumerate() {
+            s.ingest(&p, "Zemen Bank", &to_wallet(number, amount, i as u32), T0 + i as i64 * 3_600_000).unwrap();
+        }
+        // The rule older versions saved, which covered every wallet.
+        s.remember("zemen:name:telebirr", "groceries", Some("Spice")).unwrap();
+        let cats = |s: &Store| s.transactions().unwrap().iter().map(|t| t.txn.category.clone()).collect::<Vec<_>>();
+        assert_eq!(cats(&s), [None, None, None]);
+
+        let all = s.transactions().unwrap();
+        assert!(all.iter().all(|t| t.unknown_party));
+        assert_eq!(s.categorize(&all[0].txn.id, Some("groceries"), true).unwrap(), 1);
+        assert_eq!(cats(&s), [Some("groceries".into()), Some("groceries".into()), None]);
+
+        // A name goes with the number, and the rule still applies after it.
+        s.set_party(&all[0].txn.id, "Hana Bekele").unwrap();
+        let all = s.transactions().unwrap();
+        assert_eq!(all[1].txn.counterparty.as_deref(), Some("Hana Bekele"));
+        assert_eq!(all[1].txn.category.as_deref(), Some("groceries"));
+        assert_eq!(all[2].txn.counterparty.as_deref(), Some("telebirr"));
+    }
+
+    #[test]
+    fn payments_to_nobody_known_are_not_tagged_by_amount() {
+        let (s, p) = store();
+        s.ingest(&p, "Zemen Bank", &to_wallet("0922000001", "15", 1), T0).unwrap();
+        let t = s.transactions().unwrap().remove(0);
+        assert_eq!((t.txn.category, t.unknown_party), (None, true));
+        s.set_party(&t.txn.id, "Taxi").unwrap();
+        assert_eq!(s.transactions().unwrap()[0].txn.category.as_deref(), Some("transport"));
+    }
+
+    #[test]
+    fn a_changed_rule_leaves_tagged_payments_alone() {
+        let (s, p) = store();
+        for m in 1..=3 {
+            s.ingest(&p, "127", &transfer("Kebede Alemu", "300.00", m), T0 + m as i64).unwrap();
+        }
+        let ids: Vec<String> = s.transactions().unwrap().iter().map(|t| t.txn.id.clone()).collect();
+        s.set_note(&ids[0], "lunch", false).unwrap();
+        s.categorize(&ids[0], Some("food"), true).unwrap();
+        // Tagged by the rule, then the rule changes.
+        s.set_note(&ids[2], "soap", false).unwrap();
+        s.categorize(&ids[2], Some("shopping"), true).unwrap();
+        s.ingest(&p, "127", &transfer("Kebede Alemu", "300.00", 9), T0 + 9).unwrap();
+        let got: Vec<_> = s.transactions().unwrap().iter().map(|t| (t.txn.category.clone().unwrap(), t.note.clone().unwrap())).collect();
+        let want = |c: &str, n: &str| (c.to_string(), n.to_string());
+        assert_eq!(got, [want("food", "lunch"), want("food", "lunch"), want("shopping", "soap"), want("shopping", "soap")]);
+    }
+
+    #[test]
+    fn a_new_rule_leaves_payments_tagged_by_amount_alone() {
+        let (s, p) = store();
+        s.ingest(&p, "127", &transfer("Kebede Alemu", "15.00", 1), T0).unwrap();
+        s.ingest(&p, "127", &transfer("Kebede Alemu", "300.00", 2), T0 + 1).unwrap();
+        let id = view(&s.transactions().unwrap(), 30000).txn.id.clone();
+        s.categorize(&id, Some("food"), true).unwrap();
+        assert_eq!(view(&s.transactions().unwrap(), 1500).txn.category.as_deref(), Some("transport"));
     }
 
     #[test]

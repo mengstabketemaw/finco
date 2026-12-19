@@ -76,7 +76,7 @@
         </div>
         <p class="small">
           A usual week, category by category, adds up to <strong>{birr(usual, true)}</strong>. The goal asks for about a tenth less in each,
-          never less than your cheaper weeks, so it's within reach. Rent, bills and big one-offs aren't in it.
+          never less than your cheaper weeks, so it's within reach. Rent, bills, emergencies and big one-offs aren't in it.
         </p>
         {#if thisWeek && goal}
           {@const pct = thisWeek.total / goal}

@@ -3,19 +3,21 @@
   import Home from './lib/Home.svelte'
   import Insights from './lib/Insights.svelte'
   import Plans from './lib/Plans.svelte'
+  import Savings from './lib/Savings.svelte'
   import Review from './lib/Review.svelte'
   import SettingsView from './lib/Settings.svelte'
   import TxnSheet from './lib/TxnSheet.svelte'
   import Icon from './lib/Icon.svelte'
   import { listen } from '@tauri-apps/api/event'
   import { inApp } from './lib/api'
-  import { needsTag } from './lib/money'
+  import { needsSender, needsTag } from './lib/money'
   import { data, reload, ui, type Tab } from './lib/store.svelte'
 
   const tabs: [Tab, string][] = [
     ['home', 'Home'],
     ['review', 'Review'],
     ['activity', 'Activity'],
+    ['savings', 'Savings'],
     ['insights', 'Insights'],
     ['plans', 'Plans'],
     ['settings', 'Settings'],
@@ -28,7 +30,7 @@
     history.replaceState(null, '', `#${ui.tab}`)
   })
 
-  const toReview = $derived(data.txns.filter((t) => needsTag(t)).length)
+  const toReview = $derived(data.txns.filter((t) => needsTag(t) || needsSender(t)).length)
 
   $effect(() => {
     reload()
@@ -61,6 +63,8 @@
     <Review />
   {:else if ui.tab === 'activity'}
     <Activity />
+  {:else if ui.tab === 'savings'}
+    <Savings />
   {:else if ui.tab === 'insights'}
     <Insights />
   {:else if ui.tab === 'plans'}

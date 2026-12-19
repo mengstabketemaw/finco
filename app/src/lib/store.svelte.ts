@@ -4,7 +4,7 @@ import { api, type Plans, type Settings, type Txn } from './api'
 import { ONE_OFF } from './money'
 import { cats, newId, setCategories } from './categories.svelte'
 
-export type Tab = 'home' | 'review' | 'activity' | 'insights' | 'plans' | 'settings'
+export type Tab = 'home' | 'review' | 'activity' | 'savings' | 'insights' | 'plans' | 'settings'
 
 export const ui = $state({
   tab: 'home' as Tab,
@@ -79,8 +79,9 @@ export async function toggleBillPaid(periodKey: string, billId: string) {
 export async function tagMany(ids: string[], category: string | null, note: string | null, remember: boolean) {
   const learn = remember && category !== null && !ONE_OFF.has(category)
   for (const [i, id] of ids.entries()) {
+    // The note first: the remembered rule takes it along.
+    if (note !== null) await api.setNote(id, note)
     if (category !== null) await api.categorize(id, category, learn && i === 0)
-    if (note !== null) await api.setNote(id, note, learn && i === 0)
   }
   await reload()
   toast(ids.length === 1 ? 'Saved' : `Saved ${ids.length} payments`)

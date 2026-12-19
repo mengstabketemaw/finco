@@ -72,8 +72,9 @@ pub extern "system" fn Java_dev_finco_app_Core_ingest<'l>(
         Ok(r) => {
             if push != 0 && r.outcome == "parsed" {
                 changed();
-                // A new CBE debit: find out where it went.
-                if sender.trim().eq_ignore_ascii_case("CBE") {
+                // A CBE debit or a telebirr credit: its receipt may say who
+                // was on the other side.
+                if ["cbe", "127"].contains(&sender.trim().to_lowercase().as_str()) {
                     fetch_receipts();
                 }
             }

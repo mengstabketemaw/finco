@@ -4,9 +4,10 @@
   import SplitEditor from './SplitEditor.svelte'
   import CreditPicker from './CreditPicker.svelte'
   import NoteInput from './NoteInput.svelte'
-  import { api } from './api'
-  import { SOURCES, birr, incomeCategories, spendCategories, dayLabel, day, recipientKey, time, title } from './money'
-  import { categorize, data, reload, ui } from './store.svelte'
+  import WhoCard from './WhoCard.svelte'
+  import { api, type Whose } from './api'
+  import { SOURCES, birr, incomeCategories, spendCategories, dayLabel, day, isIncoming, mustName, needsSender, recipientKey, time, title } from './money'
+  import { categorize, data, reload, toast, ui } from './store.svelte'
 
   const t = $derived(data.txns.find((t) => t.id === ui.open))
   const pair = $derived(t?.pair_id ? data.txns.find((p) => p.id === t.pair_id) : undefined)
@@ -39,10 +40,16 @@
     }
   }
 
-  async function setNotOwn(notOwn: boolean) {
+  async function setWhose(whose: Whose | null) {
     if (!t) return
-    await api.setNotOwn(t.id, notOwn)
+    await api.setWhose(t.id, whose)
     await reload()
+  }
+
+  async function pick(id: string | null) {
+    if (!t) return
+    if (mustName(t, id)) return toast('Add a name first, then tag it')
+    await categorize(t, id, remember && t.flow === 'spend' && recipientKey(t) !== null && id !== null)
   }
 
   const flowText: Record<string, string> = {
@@ -66,19 +73,23 @@
     </div>
     <div class="who">{title(t)}</div>
 
-    {#if flowText[t.flow]}
+    {#if needsSender(t) || (t.unknown_party && t.flow === 'spend') || t.named}
+      <WhoCard {t} />
+    {/if}
+
+    {#if flowText[t.flow] && !needsSender(t)}
       <p class="note-box small">{flowText[t.flow]}</p>
     {/if}
-    {#if t.flow === 'internal'}
-      <button class="ghost not-own" onclick={() => setNotOwn(true)}>
-        Not my account — count as {['transfer_in', 'credit', 'deposit'].includes(t.kind) ? 'income' : 'spending'}
-      </button>
-    {:else if t.not_own}
+    {#if t.whose}
       <p class="note-box small row">
-        <span>Marked as not your own account.</span>
+        <span>{t.whose === 'own' ? 'You marked this as your own account.' : 'Marked as not your own account.'}</span>
         <span class="spacer"></span>
-        <button class="ghost link" onclick={() => setNotOwn(false)}>Undo</button>
+        <button class="ghost link" onclick={() => setWhose(null)}>Undo</button>
       </p>
+    {:else if t.flow === 'internal'}
+      <button class="ghost not-own" onclick={() => setWhose('external')}>
+        Not my account — count as {isIncoming(t) ? 'income' : 'spending'}
+      </button>
     {/if}
 
     <Settle {t} />
@@ -91,11 +102,11 @@
         categories={t.flow === 'spend' ? spendCategories() : incomeCategories()}
         value={t.category}
         none="Untagged"
-        onchange={(id) => categorize(t, id, remember && t.flow === 'spend' && recipientKey(t) !== null && id !== null)}
+        onchange={pick}
         actions={t.flow === 'spend' ? [{ id: 'money_back', label: '↩ Money back…', run: () => (picking = true) }] : []}
       />
       {#if t.flow === 'spend' && recipientKey(t)}
-        <label class="row small remember"><input type="checkbox" bind:checked={remember} /> Use this category and note for every payment to {title(t)}</label>
+        <label class="row small remember"><input type="checkbox" bind:checked={remember} /> Also use this for untagged and future payments to {title(t)} (tagged ones keep theirs)</label>
       {/if}
     {/if}
 

@@ -2,8 +2,9 @@
   // "What was this?": the list of payments to tag. Tap one to open it, or
   // tick several and tag them together; the modal does the tagging.
   import ReviewModal from './ReviewModal.svelte'
+  import TxnRow from './TxnRow.svelte'
   import type { Txn } from './api'
-  import { birr, dayLabel, day, needsTag, sameRecipient, subtitle, title } from './money'
+  import { birr, dayLabel, day, needsSender, needsTag, sameRecipient, subtitle, title } from './money'
   import { data, ui } from './store.svelte'
 
   let sort = $state<'amount' | 'date'>('amount')
@@ -14,6 +15,8 @@
   let limit = $state(50)
 
   const untagged = $derived(data.txns.filter((t) => needsTag(t)))
+  /** Money in that nobody is named for: newest first. */
+  const senders = $derived(data.txns.filter(needsSender).sort((a, b) => b.occurred_at.localeCompare(a.occurred_at)))
   const unknown = $derived(data.txns.filter((t) => t.flow === 'spend' && t.category === 'unknown'))
   const pool = $derived(ui.reviewUnknown ? unknown : untagged)
   const queue = $derived(
@@ -53,6 +56,19 @@
   }
   const tickedTotal = $derived(queue.filter((t) => ticked.includes(t.id)).reduce((s, t) => s + t.amount, 0))
 </script>
+
+{#if senders.length}
+  <div class="head">
+    <h2>Who sent this?</h2>
+    <span class="muted">{senders.length}</span>
+  </div>
+  <p class="hint small muted">The message names only the bank. Tap one to say who it was, or that it was you.</p>
+  <ul class="list card senders">
+    {#each senders as t (t.id)}
+      <li><span class="when small muted">{dayLabel(day(t))}</span><TxnRow {t} /></li>
+    {/each}
+  </ul>
+{/if}
 
 <div class="head">
   <h2>What was this?</h2>
@@ -169,6 +185,14 @@
     margin: 0;
     padding: 0.15rem 0.4rem;
     max-width: 720px;
+  }
+  .when {
+    flex: none;
+    width: 3.6rem;
+    padding-left: 0.3rem;
+  }
+  .senders {
+    margin-bottom: 1.2rem;
   }
   li {
     display: flex;

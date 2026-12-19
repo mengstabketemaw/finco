@@ -73,7 +73,7 @@ pub(crate) fn ensure_sync() {
     }
 }
 
-/// Look up CBE online receipts not checked yet, in the background, once at
+/// Look up CBE and telebirr online receipts not checked yet, in the background, once at
 /// a time. Only the phone does this; the results reach the PC by sync. A
 /// receipt that can't be fetched now (offline) is tried again next time.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -86,16 +86,22 @@ pub(crate) fn fetch_receipts() {
     std::thread::spawn(|| {
         let mut changed_any = false;
         let todo = with_store(|s| s.receipts_to_fetch(100)).unwrap_or_default();
-        for (message_id, receipt_id) in todo {
+        // One bank's site being down doesn't hold up the other's receipts.
+        let mut down = Vec::new();
+        for (message_id, receipt) in todo {
+            let bank = std::mem::discriminant(&receipt);
+            if down.contains(&bank) {
+                continue;
+            }
             // The network call holds no lock on the store.
-            match finco_sync::receipts::fetch(&receipt_id) {
-                Ok(json) => match with_store(|s| s.apply_receipt(&message_id, json.as_deref())) {
+            match finco_sync::receipts::fetch(&receipt) {
+                Ok(body) => match with_store(|s| s.apply_receipt(&message_id, body.as_deref())) {
                     Ok(()) => changed_any = true,
-                    Err(e) => eprintln!("finco: receipt {receipt_id}: {e:#}"),
+                    Err(e) => eprintln!("finco: receipt {receipt:?}: {e:#}"),
                 },
                 Err(e) => {
                     eprintln!("finco: receipts paused: {e:#}");
-                    break;
+                    down.push(bank);
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -137,8 +143,13 @@ fn set_repaid_by(payment_id: String, repay_ids: Vec<String>) -> CmdResult<()> {
 }
 
 #[tauri::command]
-fn set_not_own(id: String, not_own: bool) -> CmdResult<()> {
-    write(|s| s.set_not_own(&id, not_own))
+fn set_whose(id: String, whose: Option<String>) -> CmdResult<()> {
+    write(|s| s.set_whose(&id, whose.as_deref()))
+}
+
+#[tauri::command]
+fn set_party(id: String, name: String) -> CmdResult<()> {
+    write(|s| s.set_party(&id, &name))
 }
 
 #[tauri::command]
@@ -270,7 +281,8 @@ pub fn run() {
             link,
             suggest,
             set_splits,
-            set_not_own,
+            set_whose,
+            set_party,
             set_repaid_by,
             get_plans,
             save_plans,

@@ -2,7 +2,7 @@
   import CategoryDetail from './CategoryDetail.svelte'
   import DayChart from './DayChart.svelte'
   import PeriodBar from './PeriodBar.svelte'
-  import { STATE_TEXT, periodLabel, balances, billStates, budget, inPeriod, insights, owed, periods, span, totals, weekLabel, weekRows, weekStart } from './budget'
+  import { STATE_TEXT, periodLabel, balances, billStates, budget, inPeriod, insights, keptBefore, owed, periods, span, totals, weekLabel, weekRows, weekStart } from './budget'
   import { SOURCES, birr, category, dayLabel, title } from './money'
   import { data, toggleBillPaid, ui } from './store.svelte'
 
@@ -13,7 +13,7 @@
   const running = $derived(p.end === null)
   const s = $derived(span(p))
   const tot = $derived(totals(list))
-  const b = $derived(budget(list, p, data.plans))
+  const b = $derived(budget(list, p, data.plans, Date.now(), keptBefore(data.txns, all, index)))
   const bills = $derived(billStates(list, p, data.plans).filter((x) => x.bill.amount > 0 || x.paid))
   const week = $derived(weekStart(Date.now()))
   const rows = $derived(running ? weekRows(data.txns, data.plans, week) : [])
@@ -60,8 +60,8 @@
     </div>
     <div class="card">
       <span class="muted">Savings</span>
-      <strong class:good={b.projectedSaved !== null && b.projectedSaved >= b.saveTarget} class:over={b.projectedSaved !== null && b.projectedSaved < b.saveTarget}>{birr(b.saveTarget, true)}</strong>
-      <span class="muted small">{data.plans.save_percent}% kept aside</span>
+      <strong class:good={b.projectedSaved !== null && b.projectedSaved >= b.saveTarget} class:over={b.projectedSaved !== null && b.projectedSaved < b.saveTarget}>{birr(b.saveTarget - b.fromGoal, true)}</strong>
+      <span class="muted small">{b.fromGoal ? `${birr(b.fromGoal, true)} of the goal went to the emergency` : `${data.plans.save_percent}% kept aside`}</span>
     </div>
   {:else}
     <div class="card big">
@@ -245,6 +245,22 @@
       </dl>
     </section>
 
+    {#if running && p.kind === 'cycle' && b.emergency > 0}
+      {@const left = b.projectedSaved !== null ? Math.max(0, -b.projectedSaved) : null}
+      <section class="card emergency">
+        <div class="row"><h3>🚨 Emergency</h3><span class="spacer"></span><strong>{birr(b.emergency, true)}</strong></div>
+        <p class="small muted">Paid from savings, so it isn't taken from what's left to spend.</p>
+        <dl>
+          {#if b.fromGoal}<dt>From this month's savings goal</dt><dd>{birr(b.fromGoal, true)}</dd>{/if}
+          {#if b.fromEarlier}<dt>From earlier savings</dt><dd>{birr(b.fromEarlier, true)}</dd>{/if}
+          {#if b.uncovered}<dt class="over">Not covered, taken from what's left</dt><dd class="over">{birr(b.uncovered, true)}</dd>{/if}
+        </dl>
+        {#if b.pace !== null && left !== null && b.fromEarlier > left && b.left > 0}
+          <p class="small">Keep to your usual {birr(b.pace, true)} a day and it takes {left ? `only about ${birr(left, true)}` : 'nothing'} from earlier savings.</p>
+        {/if}
+      </section>
+    {/if}
+
     <section class="card">
       <h3>Balances</h3>
       <dl>
@@ -262,6 +278,9 @@
 {/if}
 
 <style>
+  .emergency p {
+    margin: 0.2rem 0;
+  }
   .head {
     display: flex;
     justify-content: center;

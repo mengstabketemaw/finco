@@ -22,6 +22,8 @@ export type Kind =
 
 export type Flow = 'spend' | 'income' | 'internal' | 'loan'
 
+export type Whose = 'external' | 'own'
+
 /** Money is in santim (1/100 birr). Mirrors finco_core::Txn. */
 export interface Txn {
   id: string
@@ -54,8 +56,14 @@ export interface Txn {
    * repayments, lent and borrowed money, own-account transfers and loans.
    */
   counted: number
-  /** Marked by hand as someone else's money, not a move between your own accounts. */
-  not_own?: boolean
+  /** Set by hand: someone else's money (`external`), or a move between your own accounts. */
+  whose?: Whose | null
+  /** Who a payment went to, for learning categories; null: can't be told apart from others. */
+  recipient?: string | null
+  /** The messages don't say who was on the other side, and you haven't. */
+  unknown_party?: boolean
+  /** `counterparty` is a name you typed in. */
+  named?: boolean
 }
 
 /** A part of a payment. Category `cash_back`: paid back outside the app, not counted. */
@@ -117,8 +125,8 @@ export interface Api {
   transactions(): Promise<Txn[]>
   /**
    * Set the category of one transaction. With `remember`, future and
-   * untagged payments to the same recipient get it too. Returns how many
-   * other transactions were tagged along.
+   * untagged payments to the same recipient get it too; tagged ones keep
+   * theirs. Returns how many other transactions were tagged along.
    */
   categorize(id: string, category: string | null, remember: boolean): Promise<number>
   /**
@@ -134,8 +142,13 @@ export interface Api {
   setRepaidBy(paymentId: string, repayIds: string[]): Promise<void>
   /** Split a payment into parts (empty: one piece again). */
   setSplits(id: string, splits: Split[]): Promise<void>
-  /** Mark as someone else's money, not your own accounts (false: automatic). */
-  setNotOwn(id: string, notOwn: boolean): Promise<void>
+  /** Say whose money a transfer was (null: automatic). */
+  setWhose(id: string, whose: Whose | null): Promise<void>
+  /**
+   * Name who was on the other side when the message doesn't ("" forgets it).
+   * A wallet number or account keeps the name for all its payments.
+   */
+  setParty(id: string, name: string): Promise<void>
   plans(): Promise<Plans>
   savePlans(plans: Plans): Promise<void>
   settings(): Promise<Settings>
@@ -171,7 +184,8 @@ const tauri: Api = {
   suggest: (repayId) => invoke('suggest', { repayId }),
   setRepaidBy: (paymentId, repayIds) => invoke('set_repaid_by', { paymentId, repayIds }),
   setSplits: (id, splits) => invoke('set_splits', { id, splits }),
-  setNotOwn: (id, notOwn) => invoke('set_not_own', { id, notOwn }),
+  setWhose: (id, whose) => invoke('set_whose', { id, whose }),
+  setParty: (id, name) => invoke('set_party', { id, name }),
   plans: () => invoke('get_plans'),
   savePlans: (plans) => invoke('save_plans', { plans }),
   settings: () => invoke('get_settings'),

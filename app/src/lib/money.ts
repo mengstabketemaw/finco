@@ -60,6 +60,7 @@ export function title(t: Txn): string {
   if (t.kind === 'airtime') return 'Airtime'
   if (t.kind === 'loan_use') return `${t.description ?? 'Credit'} used`
   if (t.counterparty === 'telebirr' && t.target_number && t.flow !== 'internal') return `telebirr ${t.target_number}`
+  if (needsSender(t)) return `From ${t.counterparty ?? `someone (${SOURCES[t.source] ?? t.source})`}`
   if (t.flow === 'internal') return `${SOURCES[t.source] ?? t.source} ${t.kind === 'transfer_in' || t.kind === 'credit' ? '←' : '→'} ${t.counterparty ?? 'own account'}`
   return tidy(t.counterparty) ?? t.description ?? KIND_LABEL[t.kind]
 }
@@ -71,11 +72,15 @@ export function subtitle(t: Txn, ownNumbers: string[]): string {
     parts.push(t.target_number && ownNumbers.includes(t.target_number) ? 'your number' : `for ${t.target_number ?? '?'}`)
   } else if (t.flow !== 'internal' && t.flow !== 'loan') {
     parts.push(KIND_LABEL[t.kind])
+    // A wallet you named still shows its number.
+    if (t.named && t.target_number) parts.push(t.target_number)
+  } else if (t.flow === 'internal' && t.target_number) {
+    parts.push(t.target_number)
   }
   return parts.join(' · ')
 }
 
-/** "SISAY BAYEW" and "sisay bayew" both → "Sisay Bayew". Merchant names keep their case. */
+/** "ABEBE KEBEDE" and "abebe kebede" both → "Abebe Kebede". Merchant names keep their case. */
 function tidy(name: string | null): string | null {
   if (!name) return null
   const looksLikePerson = /^[A-Za-z]+(?: [A-Za-z]+){1,2}$/.test(name)
@@ -83,17 +88,8 @@ function tidy(name: string | null): string | null {
   return name.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())
 }
 
-/**
- * Who a payment went to, for learning categories: the account (or merchant
- * code), else the name, else the number a package was for. Bank debits with
- * no detail have no key and are never auto-tagged.
- */
-export function recipientKey(t: Txn): string | null {
-  if (t.kind === 'package' || t.kind === 'airtime') return t.target_number ? `number:${t.target_number}` : null
-  if (t.counterparty_account) return `${t.source}:acct:${t.counterparty_account}:${(t.counterparty ?? '').toLowerCase()}`
-  if (t.counterparty) return `${t.source}:name:${t.counterparty.toLowerCase()}`
-  return null
-}
+/** Who a payment went to, for learning categories (see finco_core::store::recipient_key). */
+export const recipientKey = (t: Txn): string | null => t.recipient ?? null
 
 /**
  * A person's full name ("mahlet kebede tesfaye"), titles dropped: the same
@@ -123,7 +119,7 @@ export const incomeCategories = (): Category[] => cats.income.filter((c) => !c.h
 
 /** Categories that get a weekly limit: day-to-day spending, not bills or one-offs. */
 export const weeklyCategories = (): Category[] =>
-  spendCategories().filter((c) => !['rent', 'electricity', 'big', 'fees', 'lent', 'unknown'].includes(c.id))
+  spendCategories().filter((c) => !['rent', 'electricity', 'big', 'emergency', 'fees', 'lent', 'unknown'].includes(c.id))
 
 /** A part of a payment friends paid back in cash: not counted. Only in splits. */
 export const CASH_BACK: Category = { id: 'cash_back', label: 'Paid back in cash', emoji: '💵' }
@@ -135,7 +131,10 @@ export const MONEY_BACK: Category = { id: '__money_back', label: 'Money back', e
 const WRITTEN_OFF: Category = { id: 'written_off', label: 'Written off', emoji: '🫥' }
 
 /** Categories about this one transaction, never remembered for the recipient. */
-export const ONE_OFF = new Set(['lent', 'borrowed', 'written_off', 'unknown'])
+export const ONE_OFF = new Set(['lent', 'borrowed', 'written_off', 'unknown', 'emergency', 'big'])
+
+/** Paid out of savings, not the budget. Big one-offs are not: you chose those, so they use up what's left. */
+export const EMERGENCY = 'emergency'
 const UNTAGGED: Category = { id: '', label: 'Untagged', emoji: '?' }
 
 const SPECIAL = new Map([WRITTEN_OFF, CASH_BACK, MONEY_BACK].map((c) => [c.id, c]))
@@ -177,8 +176,18 @@ export function rest(t: Txn): number {
 /** A payment with counted money that has no category. */
 export const needsTag = (t: Txn) => t.flow === 'spend' && !t.category && rest(t) > 0
 
+export const isIncoming = (t: Txn) => ['transfer_in', 'credit', 'deposit'].includes(t.kind)
+
+/** Money in, and nothing says who sent it: asked in Review. */
+export const needsSender = (t: Txn) => !!t.unknown_party && isIncoming(t) && t.settles.length === 0 && !t.category
+
+/** A payment to nobody known can't be tagged until it's named (marking it Unknown is fine). */
+export const mustName = (t: Txn, category: string | null) =>
+  !!t.unknown_party && t.flow === 'spend' && category !== null && category !== 'unknown'
+
 export function emojiFor(t: Txn): string {
   if (t.settles.length) return '↩'
+  if (needsSender(t)) return '?'
   if (t.flow === 'internal') return '⇄'
   if (t.flow === 'loan') return '💳'
   return t.category ? category(t.category).emoji : t.flow === 'income' ? '＋' : '?'

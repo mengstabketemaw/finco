@@ -340,7 +340,7 @@ name = "telebirr received from a person"
 sender = "127"
 received_at = "2026-10-08T13:14:30+03:00"
 body = '''Dear Abebe
-You have received ETB 200.00 from Samuel Petros(2519****3245)  on 08/10/2026 13:14:24. Your transaction number is DJ87GGGGG1. Your current E-Money Account balance is ETB 665.16.
+You have received ETB 200.00 from Abebe Kebede(2519****3245)  on 08/10/2026 13:14:24. Your transaction number is DJ87GGGGG1. Your current E-Money Account balance is ETB 665.16.
 Thank you for using telebirr
 Ethio telecom'''
 [case.expect]
@@ -349,7 +349,7 @@ rule_id = "telebirr.transfer_in.person"
 kind = "transfer_in"
 amount = "200.00"
 balance = "665.16"
-counterparty = "Samuel Petros"
+counterparty = "Abebe Kebede"
 counterparty_account = "****3245"
 reference = "DJ87GGGGG1"
 occurred_at = "2026-10-08T13:14:24+03:00"

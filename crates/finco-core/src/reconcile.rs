@@ -100,10 +100,11 @@ fn mentions(counterparty: &Option<String>, source: &str) -> bool {
 
 /// "Zemen Bank", "telebirr": a bank or wallet, not a person who happens to
 /// have one of those words in their name.
-fn names_only_a_bank(counterparty: &str) -> bool {
+pub(crate) fn names_only_a_bank(counterparty: &str) -> bool {
     let c = counterparty.to_lowercase();
     let c = c.trim();
-    c.contains("bank") || ["telebirr", "cbe birr", "cbebirr", "yaya"].contains(&c)
+    // The whole word: "Air Time Sales-mobile Banking" is a merchant.
+    c.split(|ch: char| !ch.is_alphanumeric()).any(|w| w == "bank") || ["telebirr", "cbe birr", "cbebirr", "yaya"].contains(&c)
 }
 
 pub fn reconcile(parsed: &[Parsed], own_numbers: &[String]) -> Vec<Txn> {
@@ -151,8 +152,10 @@ pub fn reconcile(parsed: &[Parsed], own_numbers: &[String]) -> Vec<Txn> {
     }
 
     // A wallet credit "from Zemen Bank" names only the bank, not who sent
-    // it. If you have an account there, it's your own money moving even
-    // when the bank's own message never arrived (they sometimes don't).
+    // it. If you have an account there, it's probably your own money moving
+    // and the bank's own message never arrived (they sometimes don't). Only
+    // a guess: it isn't counted, and Review asks who sent it (see
+    // `TxnView::unknown_party`).
     let banks: std::collections::HashSet<String> = txns.iter().map(|t| t.source.clone()).collect();
     for t in txns.iter_mut() {
         if t.kind == Kind::TransferIn

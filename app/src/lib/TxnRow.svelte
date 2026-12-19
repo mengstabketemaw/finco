@@ -1,12 +1,12 @@
 <script lang="ts">
   import type { Txn } from './api'
-  import { birr, emojiFor, needsTag, subtitle, title } from './money'
+  import { birr, emojiFor, needsSender, needsTag, subtitle, title } from './money'
   import { data, ui } from './store.svelte'
 
   let { t }: { t: Txn } = $props()
 
   const sign = $derived(t.flow === 'income' ? '+' : t.flow === 'spend' ? '−' : '')
-  const untagged = $derived(needsTag(t))
+  const untagged = $derived(needsTag(t) || needsSender(t))
   /** Money that comes back or goes out for someone else: shown, not counted. */
   const parked = $derived(t.settles.length > 0 || t.category === 'lent' || t.category === 'borrowed')
   /** Your note says more than the name: it leads, and the name moves down. */

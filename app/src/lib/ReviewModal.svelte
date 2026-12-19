@@ -8,9 +8,9 @@
   import Settle from './Settle.svelte'
   import SplitEditor from './SplitEditor.svelte'
   import NoteInput from './NoteInput.svelte'
-  import type { Txn } from './api'
-  import { birr, spendCategories, category as categoryOf, dayLabel, day, recipientKey, sameRecipient, subtitle, time, title } from './money'
-  import { data, tagMany, ui } from './store.svelte'
+  import { api, type Txn } from './api'
+  import { ONE_OFF, birr, spendCategories, category as categoryOf, dayLabel, day, mustName, recipientKey, sameRecipient, subtitle, time, title } from './money'
+  import { data, reload, tagMany, toast, ui } from './store.svelte'
 
   let {
     ids,
@@ -57,7 +57,12 @@
   const total = $derived(targets.reduce((s, t) => s + t.amount, 0))
   const oneRecipient = $derived(keys.size === 1 && picked.every((t) => recipientKey(t) !== null))
   const noteChanged = $derived(picked.length === 1 ? note !== (picked[0].note ?? '') : note.trim() !== '')
-  const canSave = $derived(!busy && (chosen !== null || noteChanged))
+  /** Nobody is named: they have to be before tagging. One name can't cover several people. */
+  const unnamed = $derived(picked.some((t) => t.unknown_party))
+  const canName = $derived(unnamed && (picked.length === 1 || (oneRecipient && picked.every((t) => t.unknown_party))))
+  let who = $state('')
+  const nameMissing = $derived(picked.some((t) => mustName(t, chosen)) && !(canName && who.trim()))
+  const canSave = $derived(!busy && !nameMissing && (chosen !== null || noteChanged || (canName && who.trim() !== '')))
   /** One payment also gets "Money back", like in its detail sheet. */
   const actions = $derived(picked.length === 1 ? [{ id: 'money_back', label: '↩ Money back…', run: () => (picking = true) }] : [])
   /** The "Money back" picker is open (one payment only). */
@@ -73,6 +78,12 @@
   async function save() {
     busy = true
     try {
+      if (canName && who.trim()) await api.setParty(picked[0].id, who)
+      if (chosen === null && !noteChanged) {
+        await reload()
+        toast('Saved')
+        return onclose(true)
+      }
       await tagMany(
         targets.map((t) => t.id),
         chosen,
@@ -80,6 +91,8 @@
         remember && oneRecipient,
       )
       onclose(true)
+    } catch (e) {
+      toast(`Couldn't save: ${e}`)
     } finally {
       busy = false
     }
@@ -133,6 +146,16 @@
       </section>
     {/if}
 
+    {#if canName}
+      <div class="field">
+        <h4>Who was it to?</h4>
+        <span class="small muted">The message doesn't name them{picked[0].target_number ? `, only the number ${picked[0].target_number}. The name is kept for that number` : ''}.</span>
+        <input type="text" bind:value={who} placeholder="Name" aria-label="Name" />
+      </div>
+    {:else if unnamed}
+      <p class="small muted">Some of these don't say who they went to. Open those one at a time to name them, then tag.</p>
+    {/if}
+
     <h4>What was it?</h4>
     <CategorySelect categories={spendCategories()} value={chosen} onchange={(id) => (chosen = id)} {actions} />
 
@@ -141,10 +164,10 @@
       <NoteInput bind:value={note} category={chosen} multiline placeholder="What was it for? Who with?" />
     </div>
 
-    {#if oneRecipient && chosen && !['lent', 'unknown'].includes(chosen)}
+    {#if oneRecipient && chosen && !ONE_OFF.has(chosen)}
       <label class="row small">
         <input type="checkbox" bind:checked={remember} />
-        Use {categoryOf(chosen).label}{note.trim() || picked[0].note ? ' and the note' : ''} for future payments to {title(picked[0])}
+        Use {categoryOf(chosen).label}{note.trim() || picked[0].note ? ' and the note' : ''} for untagged and future payments to {who.trim() || title(picked[0])}
       </label>
     {/if}
 
@@ -161,6 +184,7 @@
   <footer class="row">
     <span class="muted small">{targets.length} payment{targets.length === 1 ? '' : 's'} · ETB {birr(total, true)}</span>
     <span class="spacer"></span>
+    {#if nameMissing && canName}<span class="small muted">Add a name first</span>{/if}
     <button onclick={() => onclose(false)}>Cancel</button>
     <button class="primary" disabled={!canSave} onclick={save}>{busy ? 'Saving…' : 'Save'}</button>
   </footer>
