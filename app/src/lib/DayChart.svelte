@@ -1,3 +1,8 @@
+<script module lang="ts">
+  /** Day-to-day leaves out bills, emergencies and big one-offs. Kept while the app is open. */
+  let scope = $state<'dayToDay' | 'all'>('dayToDay')
+</script>
+
 <script lang="ts">
   // Spending per day of a budget period, two ways:
   // - Daily: one bar per day against the daily budget line. Days far above the
@@ -7,8 +12,9 @@
   // Hover or focus shows a day; tap or Enter opens its payments below.
   import TxnRow from './TxnRow.svelte'
   import type { Txn } from './api'
-  import { at, type Period } from './budget'
+  import { at, cost as costOf, fixedIds, type Period } from './budget'
   import { birr, dayLabel, title } from './money'
+  import { data } from './store.svelte'
 
   let {
     list,
@@ -16,7 +22,8 @@
     days,
     elapsed,
     running,
-    spendable,
+    spendable: planned,
+    left,
   }: {
     list: Txn[]
     period: Period
@@ -27,6 +34,8 @@
     running: boolean
     /** What the plan lets you spend over the whole period; null without a plan. */
     spendable: number | null
+    /** Left to spend, bills and savings already taken off. */
+    left: number
   } = $props()
 
   const DAY = 86_400_000
@@ -47,15 +56,21 @@
   const byDay = $derived.by(() => {
     const out: Txn[][] = Array.from({ length: days }, () => [])
     for (const t of list) {
-      if (t.flow !== 'spend' && !t.fee) continue
+      if (!cost(t)) continue
       const i = Math.floor((at(t) + TZ) / DAY) - startDay
       if (i >= 0 && i < days) out[i].push(t)
     }
     return out.map((ts) => ts.sort((a, b) => cost(b) - cost(a)))
   })
-  const cost = (t: Txn) => (t.flow === 'spend' ? t.counted : 0) + t.fee
+  const fixed = $derived(scope === 'dayToDay' ? fixedIds(data.plans) : undefined)
+  const cost = (t: Txn) => costOf(t, fixed)
+  const leftOut = $derived(fixed ? list.reduce((s, t) => s + costOf(t) - cost(t), 0) : 0)
   const totals = $derived(byDay.map((ts) => ts.reduce((s, t) => s + cost(t), 0)))
   const cumulative = $derived(totals.reduce<number[]>((acc, v, i) => [...acc, (acc[i - 1] ?? 0) + v], []))
+  /** The plan for what is shown: day-to-day, that is what went on it so far and what's left. */
+  const spendable = $derived(
+    planned === null || !fixed ? planned : Math.max(0, left + list.reduce((s, t) => s + cost(t), 0)),
+  )
   const allowance = $derived(spendable !== null ? spendable / days : null)
 
   // Geometry.
@@ -123,6 +138,10 @@
 <div class="head row">
   <h3>Day by day</h3>
   <span class="spacer"></span>
+  <div class="toggle" role="group" aria-label="What to count">
+    <button class:active={scope === 'dayToDay'} aria-pressed={scope === 'dayToDay'} onclick={() => (scope = 'dayToDay')}>Day-to-day</button>
+    <button class:active={scope === 'all'} aria-pressed={scope === 'all'} onclick={() => (scope = 'all')}>Everything</button>
+  </div>
   <div class="toggle" role="group" aria-label="Chart view">
     <button class:active={view === 'daily'} onclick={() => (view = 'daily')}>Daily</button>
     <button class:active={view === 'running'} onclick={() => (view = 'running')}>Running total</button>
@@ -239,7 +258,7 @@
       <button class="ghost" onclick={() => (selected = null)} aria-label="Close day">✕</button>
     </div>
     {#if byDay[i].length === 0}
-      <p class="muted small">Nothing spent this day.</p>
+      <p class="muted small">{fixed ? 'No day-to-day spending this day.' : 'Nothing spent this day.'}</p>
     {:else}
       {#each byDay[i] as t (t.id)}<TxnRow {t} />{/each}
     {/if}
@@ -247,9 +266,12 @@
 {:else}
   <p class="hint muted small">Tap a day to see its payments.</p>
 {/if}
+{#if leftOut}<p class="hint muted small">Bills, emergencies and big one-offs aren't shown: {birr(leftOut, true)}.</p>{/if}
 
 <style>
   .head {
+    flex-wrap: wrap;
+    gap: 0.4rem;
     margin-bottom: 0.4rem;
   }
   .toggle {

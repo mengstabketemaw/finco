@@ -218,6 +218,17 @@ export function keptBefore(txns: Txn[], all: Period[], index: number): number {
 }
 
 /** `earlier`: savings from before this period that an emergency can use (see `keptBefore`). */
+/** What isn't day-to-day: emergencies, big one-offs and the categories of your bills. */
+export const fixedIds = (plans: Plans) => new Set<string | null>([EMERGENCY, 'big', ...plans.bills.map((b) => b.category)])
+
+/** What a payment cost. With `fixed`, only its day-to-day part; a bill's own fee goes with the bill. */
+export function cost(t: Txn, fixed?: Set<string | null>): number {
+  const spent = t.flow === 'spend' ? t.counted : 0
+  if (!fixed || spent === 0) return spent + t.fee
+  const dayToDay = pieces(t).filter((part) => !fixed.has(part.category)).reduce((s, part) => s + part.amount, 0)
+  return dayToDay && dayToDay + t.fee
+}
+
 export function budget(list: Txn[], p: Period, plans: Plans, now = Date.now(), earlier = 0): Budget {
   const tot = totals(list)
   const income = tot.income
@@ -236,11 +247,8 @@ export function budget(list: Txn[], p: Period, plans: Plans, now = Date.now(), e
   let projectedSaved: number | null = null
   let pace: number | null = null
   if (running && p.kind === 'cycle') {
-    // Day-to-day pace: spending other than bills and one-offs.
-    const fixed = new Set([EMERGENCY, 'big', ...plans.bills.map((b) => b.category)])
-    const dayToDay = list
-      .filter((t) => t.flow === 'spend')
-      .reduce((sum, t) => sum + t.fee + pieces(t).filter((part) => !fixed.has(part.category ?? '')).reduce((s, part) => s + part.amount, 0), 0)
+    const fixed = fixedIds(plans)
+    const dayToDay = list.filter((t) => t.flow === 'spend').reduce((sum, t) => sum + cost(t, fixed), 0)
     pace = Math.round(dayToDay / s.elapsed)
     projectedSaved = income - tot.spent - reserved - Math.round((dayToDay / s.elapsed) * s.left)
   }

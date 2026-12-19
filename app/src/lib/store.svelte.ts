@@ -4,7 +4,7 @@ import { api, type Plans, type Settings, type Txn } from './api'
 import { ONE_OFF } from './money'
 import { cats, newId, setCategories } from './categories.svelte'
 
-export type Tab = 'home' | 'review' | 'activity' | 'savings' | 'insights' | 'plans' | 'settings'
+export type Tab = 'home' | 'review' | 'activity' | 'savings' | 'plans' | 'settings'
 
 export const ui = $state({
   tab: 'home' as Tab,

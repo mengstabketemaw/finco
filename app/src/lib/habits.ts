@@ -12,7 +12,7 @@ const DAY = 86_400_000
 const WEEK = 7 * DAY
 const TZ = 3 * 3_600_000
 /** Weeks of history the habits are worked out from. */
-export const LOOKBACK = 8
+const LOOKBACK = 8
 /** Weeks in a month, to turn a weekly saving into a monthly one. */
 const PER_MONTH = 30 / 7
 
@@ -175,54 +175,4 @@ export function squeeze(txns: Txn[], hs: Habit[], now = Date.now()): Idea[] {
     })
   }
   return out.sort((a, b) => b.monthly - a.monthly)
-}
-
-/** Average day-to-day spending per weekday over whole weeks, Monday first. */
-export function byWeekday(all: Week[], txns: Txn[], plans: Plans): number[] {
-  const done = all.filter((w) => !w.current)
-  if (!done.length) return []
-  const ids = dayToDayIds(plans)
-  const from = done[0].start
-  const to = done[done.length - 1].start + WEEK
-  const sums = Array(7).fill(0)
-  for (const t of txns) {
-    const ms = at(t)
-    if (t.flow !== 'spend' || t.counted === 0 || ms < from || ms >= to) continue
-    const wd = (new Date(ms + TZ).getUTCDay() + 6) % 7
-    for (const part of pieces(t)) if (part.category && ids.has(part.category)) sums[wd] += part.amount
-  }
-  return sums.map((s) => Math.round(s / done.length))
-}
-
-export interface SubTag {
-  note: string
-  amount: number
-  count: number
-  /** The category it's used with most. */
-  category: string | null
-}
-
-/**
- * Notes as sub-tags: what was spent under each, biggest first. A split
- * part counts under its own note; the rest of the payment under the
- * payment's note.
- */
-export function subTags(txns: Txn[], from: number, to = Infinity, only: string | null = null): SubTag[] {
-  const m = new Map<string, SubTag & { cats: Map<string, number> }>()
-  for (const t of txns) {
-    const ms = at(t)
-    if (t.flow !== 'spend' || t.counted === 0 || ms < from || ms >= to) continue
-    for (const part of pieces(t)) {
-      if (!part.note || (only && part.category !== only)) continue
-      const k = part.note.toLowerCase()
-      const e = m.get(k) ?? { note: part.note, amount: 0, count: 0, category: null, cats: new Map() }
-      e.amount += part.amount
-      e.count++
-      if (part.category) e.cats.set(part.category, (e.cats.get(part.category) ?? 0) + 1)
-      m.set(k, e)
-    }
-  }
-  return [...m.values()]
-    .map(({ cats, ...e }) => ({ ...e, category: [...cats].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null }))
-    .sort((a, b) => b.amount - a.amount)
 }

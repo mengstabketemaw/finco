@@ -1,7 +1,6 @@
 <script lang="ts">
   import Activity from './lib/Activity.svelte'
   import Home from './lib/Home.svelte'
-  import Insights from './lib/Insights.svelte'
   import Plans from './lib/Plans.svelte'
   import Savings from './lib/Savings.svelte'
   import Review from './lib/Review.svelte'
@@ -18,7 +17,6 @@
     ['review', 'Review'],
     ['activity', 'Activity'],
     ['savings', 'Savings'],
-    ['insights', 'Insights'],
     ['plans', 'Plans'],
     ['settings', 'Settings'],
   ]
@@ -65,8 +63,6 @@
     <Activity />
   {:else if ui.tab === 'savings'}
     <Savings />
-  {:else if ui.tab === 'insights'}
-    <Insights />
   {:else if ui.tab === 'plans'}
     <Plans />
   {:else}

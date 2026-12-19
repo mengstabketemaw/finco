@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte'
   import { api, type Plans } from './api'
-  import { isSalary, weekRows, weekStart } from './budget'
+  import BarChart from './BarChart.svelte'
+  import { isSalary, weekLabel, weekRows, weekStart } from './budget'
+  import { habits, squeeze, weeks } from './habits'
   import { spendCategories, weeklyCategories, birr, category, dayLabel, toSantim } from './money'
-  import { data } from './store.svelte'
+  import { data, toast } from './store.svelte'
 
   /** A salary lasts about this many weeks. */
   const WEEKS = 30 / 7
@@ -49,6 +51,29 @@
     data.txns.filter((t) => isSalary(t, salaryAmt)).sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))[0],
   )
   const thisWeek = $derived(new Map(weekRows(data.txns, { ...data.plans, weekly: Object.fromEntries(weeklyCategories().map((c) => [c.id, 1])) }, weekStart(Date.now())).map((r) => [r.id, r.spent])))
+
+  // Your habits: what limits would fit, and where money could be kept.
+  const history = $derived(weeks(data.txns, data.plans))
+  const whole = $derived(history.filter((w) => !w.current).length)
+  const hs = $derived(whole >= 2 ? habits(history) : [])
+  const usual = $derived(new Map(hs.map((h) => [h.id, h.typical])))
+  const suggested = $derived(hs.filter((h) => h.suggested > 0))
+  const suggestedAmt = $derived(suggested.reduce((s, h) => s + h.suggested, 0))
+  const applied = $derived(suggested.every((h) => amount(weekly[h.id]) === h.suggested))
+  const ideas = $derived(squeeze(data.txns, hs))
+  const ideasAmt = $derived(ideas.reduce((s, i) => s + i.monthly, 0))
+
+  async function useSuggested() {
+    for (const h of suggested) weekly[h.id] = birr(h.suggested, true)
+    await save()
+    toast('Weekly limits set. You can still change each one.')
+  }
+
+  /** "17/11": the Monday a week starts. */
+  function monday(start: number): string {
+    const d = new Date(start + 3 * 3_600_000)
+    return `${d.getUTCDate()}/${d.getUTCMonth() + 1}`
+  }
 
   function build(): Plans {
     const target = toSantim(goalTarget)
@@ -165,7 +190,7 @@
           {@const spent = thisWeek.get(c.id) ?? 0}
           <li>
             <span aria-hidden="true">{c.emoji}</span>
-            <span class="label">{category(c.id).label}</span>
+            <span class="label">{category(c.id).label}{#if usual.get(c.id)}<span class="muted usual">usually {birr(usual.get(c.id) ?? 0, true)}</span>{/if}</span>
             <span class="muted small">{birr(spent, true)} /</span>
             <input class="num" inputmode="decimal" bind:value={weekly[c.id]} placeholder="—" aria-label="{c.label} weekly limit" />
             {#if limit}
@@ -174,7 +199,47 @@
           </li>
         {/each}
       </ul>
+      {#if suggested.length}
+        <div class="suggest">
+          <button class="primary" disabled={applied} onclick={useSuggested}>{applied ? 'Using the suggested limits ✓' : `Use suggested limits (${birr(suggestedAmt, true)} a week)`}</button>
+          <p class="small muted">About a tenth less than your usual week in each category, from your last {whole} weeks.</p>
+        </div>
+      {/if}
     </section>
+
+    {#if whole >= 2}
+      <section class="card">
+        <h3>Week by week</h3>
+        <p class="small muted">Day-to-day spending{weeklyAmt ? ' against all your limits together' : ''}. The faded bar is this week so far.</p>
+        <BarChart
+          label="Day-to-day spending per week"
+          bars={history.map((w) => ({
+            label: monday(w.start),
+            value: w.total,
+            faded: w.current,
+            detail: `${weekLabel(w.start)}: ${birr(w.total, true)}${w.current ? ' so far' : ''}${weeklyAmt ? ` · limits ${birr(weeklyAmt, true)}` : ''}`,
+          }))}
+          goal={weeklyAmt ? { value: weeklyAmt, label: 'Limits' } : null}
+        />
+      </section>
+    {/if}
+
+    {#if ideas.length}
+      <section class="card">
+        <h3>Where you could save</h3>
+        {#if ideasAmt}<p class="small">Together, about <strong>{birr(ideasAmt, true)} a month</strong>.</p>{/if}
+        {#each ideas as idea (idea.title)}
+          <div class="idea">
+            <div class="row">
+              <strong>{idea.title}</strong>
+              <span class="spacer"></span>
+              {#if idea.monthly}<span class="good small">≈ {birr(idea.monthly, true)} a month</span>{/if}
+            </div>
+            <p class="small muted">{idea.detail}</p>
+          </div>
+        {/each}
+      </section>
+    {/if}
 
     <section class="card stack">
       <h3>Savings goal</h3>
@@ -266,6 +331,24 @@
     grid-template-columns: 1.5rem 1fr auto 5.5rem;
     align-items: center;
     gap: 0.15rem 0.5rem;
+  }
+  .usual {
+    display: block;
+    font-size: 0.75rem;
+  }
+  .suggest {
+    margin-top: 0.9rem;
+  }
+  .suggest p {
+    margin-top: 0.35rem;
+  }
+  .idea {
+    margin-top: 0.6rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--border);
+  }
+  .idea .good {
+    white-space: nowrap;
   }
   .track {
     grid-column: 2 / -1;

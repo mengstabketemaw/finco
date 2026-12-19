@@ -166,6 +166,7 @@
         elapsed={s.elapsed}
         {running}
         spendable={p.kind === 'cycle' ? b.income - b.saveTarget : null}
+        left={b.left}
       />
     </section>
   </div>
